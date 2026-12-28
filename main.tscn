@@ -1,0 +1,102 @@
+[gd_scene load_steps=15 format=3]
+
+[ext_resource type="Script" path="res://osm_city_generator.gd" id="1_city_gen"]
+[ext_resource type="PackedScene" path="res://player.tscn" id="2_player_scene"]
+[ext_resource type="Script" path="res://game_ui.gd" id="3_game_ui"]
+[ext_resource type="Script" path="res://eskisehir_car.gd" id="4_car_script"]
+[ext_resource type="Script" path="res://partner.gd" id="5_partner_script"]
+[ext_resource type="Script" path="res://living_city.gd" id="6_living_city"]
+[ext_resource type="Script" path="res://city_audio.gd" id="7_city_audio"]
+[ext_resource type="Script" path="res://multiplayer_manager.gd" id="8_mp_manager"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_top_color = Color(0.32, 0.52, 0.78, 1)
+sky_horizon_color = Color(0.74, 0.79, 0.84, 1)
+ground_bottom_color = Color(0.24, 0.24, 0.22, 1)
+ground_horizon_color = Color(0.68, 0.72, 0.74, 1)
+
+[sub_resource type="Sky" id="Sky_env"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_main"]
+background_mode = 2
+sky = SubResource("Sky_env")
+ambient_light_source = 3
+ambient_light_color = Color(0.62, 0.6, 0.56, 1)
+ambient_light_sky_contribution = 0.35
+ambient_light_energy = 0.55
+tonemap_mode = 2
+tonemap_exposure = 1.02
+glow_enabled = true
+glow_intensity = 0.35
+glow_bloom = 0.12
+fog_enabled = true
+fog_mode = 1
+fog_light_color = Color(0.74, 0.79, 0.84, 1)
+fog_sky_affect = 0.35
+fog_depth_curve = 1.2
+fog_depth_begin = 110.0
+fog_depth_end = 360.0
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ground"]
+albedo_color = Color(0.27, 0.32, 0.22, 1)
+metallic_specular = 0.03
+roughness = 0.99
+uv1_scale = Vector3(80, 80, 1)
+texture_filter = 3
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_ground"]
+material = SubResource("StandardMaterial3D_ground")
+size = Vector2(2000, 2000)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ground"]
+size = Vector3(2000, 1, 2000)
+
+[node name="Main" type="Node3D"]
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.819152, -0.40558, 0.40558, 0, 0.707107, 0.707107, -0.573576, -0.579228, 0.579228, 0, 40, 0)
+light_color = Color(1, 0.95, 0.88, 1)
+light_energy = 1.08
+shadow_enabled = true
+shadow_bias = 0.08
+directional_shadow_mode = 0
+directional_shadow_max_distance = 95.0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_main")
+
+[node name="Ground" type="StaticBody3D" parent="."]
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Ground"]
+mesh = SubResource("PlaneMesh_ground")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ground"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+shape = SubResource("BoxShape3D_ground")
+
+[node name="CityGenerator" type="Node3D" parent="."]
+script = ExtResource("1_city_gen")
+
+[node name="LivingCity" type="Node3D" parent="."]
+script = ExtResource("6_living_city")
+
+[node name="CityAudio" type="Node" parent="."]
+script = ExtResource("7_city_audio")
+
+[node name="MultiplayerManager" type="Node" parent="."]
+script = ExtResource("8_mp_manager")
+
+[node name="Player" parent="." instance=ExtResource("2_player_scene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)
+
+[node name="Partner" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.5, 0.5)
+script = ExtResource("5_partner_script")
+
+[node name="EskisehirCar" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.5, 0.15, 2.5)
+script = ExtResource("4_car_script")
+
+[node name="GameUI" type="CanvasLayer" parent="."]
+script = ExtResource("3_game_ui")
