@@ -1213,7 +1213,7 @@ func _build_ui() -> void:
 	mp_vb.add_child(mp_sub)
 
 	_mp_url_input = LineEdit.new()
-	_mp_url_input.text = "ws://localhost:8765"
+	_mp_url_input.text = "wss://bizim-dunyamiz-8p9x.onrender.com"
 	_mp_url_input.placeholder_text = "Sunucu adresi (ws://... veya wss://...)"
 	_mp_url_input.add_theme_font_size_override("font_size", 13)
 	mp_vb.add_child(_mp_url_input)

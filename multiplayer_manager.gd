@@ -56,7 +56,7 @@ func connect_to_room(url: String, room: String, role: String) -> void:
 
 	var clean_url := url.strip_edges()
 	if clean_url.is_empty():
-		clean_url = "ws://localhost:8765"
+		clean_url = "wss://bizim-dunyamiz-8p9x.onrender.com"
 	_room_code = room.strip_edges().to_upper()
 	if _room_code.is_empty():
 		_room_code = "ESK26"

@@ -1,13 +1,13 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene format=3 uid="uid://tasb7pbkelrq"]
 
-[ext_resource type="Script" path="res://osm_city_generator.gd" id="1_city_gen"]
+[ext_resource type="Script" uid="uid://can6vb0ajuo7j" path="res://osm_city_generator.gd" id="1_city_gen"]
 [ext_resource type="PackedScene" path="res://player.tscn" id="2_player_scene"]
-[ext_resource type="Script" path="res://game_ui.gd" id="3_game_ui"]
-[ext_resource type="Script" path="res://eskisehir_car.gd" id="4_car_script"]
-[ext_resource type="Script" path="res://partner.gd" id="5_partner_script"]
-[ext_resource type="Script" path="res://living_city.gd" id="6_living_city"]
-[ext_resource type="Script" path="res://city_audio.gd" id="7_city_audio"]
-[ext_resource type="Script" path="res://multiplayer_manager.gd" id="8_mp_manager"]
+[ext_resource type="Script" uid="uid://bfwwpwui1akdc" path="res://game_ui.gd" id="3_game_ui"]
+[ext_resource type="Script" uid="uid://bkc16io07bcy1" path="res://eskisehir_car.gd" id="4_car_script"]
+[ext_resource type="Script" uid="uid://b8qxqxw1qy3ia" path="res://partner.gd" id="5_partner_script"]
+[ext_resource type="Script" uid="uid://dx7b1pntvbaea" path="res://living_city.gd" id="6_living_city"]
+[ext_resource type="Script" uid="uid://10jo2rg76mu5" path="res://city_audio.gd" id="7_city_audio"]
+[ext_resource type="Script" uid="uid://bivjwknyjhmrg" path="res://multiplayer_manager.gd" id="8_mp_manager"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
 sky_top_color = Color(0.32, 0.52, 0.78, 1)
@@ -33,6 +33,7 @@ glow_bloom = 0.12
 fog_enabled = true
 fog_mode = 1
 fog_light_color = Color(0.74, 0.79, 0.84, 1)
+fog_density = 1.0
 fog_sky_affect = 0.35
 fog_depth_curve = 1.2
 fog_depth_begin = 110.0
@@ -43,7 +44,6 @@ albedo_color = Color(0.27, 0.32, 0.22, 1)
 metallic_specular = 0.03
 roughness = 0.99
 uv1_scale = Vector3(80, 80, 1)
-texture_filter = 3
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_ground"]
 material = SubResource("StandardMaterial3D_ground")
@@ -52,9 +52,9 @@ size = Vector2(2000, 2000)
 [sub_resource type="BoxShape3D" id="BoxShape3D_ground"]
 size = Vector3(2000, 1, 2000)
 
-[node name="Main" type="Node3D"]
+[node name="Main" type="Node3D" unique_id=1593403907]
 
-[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=1746537240]
 transform = Transform3D(0.819152, -0.40558, 0.40558, 0, 0.707107, 0.707107, -0.573576, -0.579228, 0.579228, 0, 40, 0)
 light_color = Color(1, 0.95, 0.88, 1)
 light_energy = 1.08
@@ -63,40 +63,40 @@ shadow_bias = 0.08
 directional_shadow_mode = 0
 directional_shadow_max_distance = 95.0
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1638295768]
 environment = SubResource("Environment_main")
 
-[node name="Ground" type="StaticBody3D" parent="."]
+[node name="Ground" type="StaticBody3D" parent="." unique_id=724160126]
 
-[node name="MeshInstance3D" type="MeshInstance3D" parent="Ground"]
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Ground" unique_id=1519419730]
 mesh = SubResource("PlaneMesh_ground")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Ground"]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ground" unique_id=1954779233]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("BoxShape3D_ground")
 
-[node name="CityGenerator" type="Node3D" parent="."]
+[node name="CityGenerator" type="Node3D" parent="." unique_id=727828426]
 script = ExtResource("1_city_gen")
 
-[node name="LivingCity" type="Node3D" parent="."]
+[node name="LivingCity" type="Node3D" parent="." unique_id=839994202]
 script = ExtResource("6_living_city")
 
-[node name="CityAudio" type="Node" parent="."]
+[node name="CityAudio" type="Node" parent="." unique_id=2105033559]
 script = ExtResource("7_city_audio")
 
-[node name="MultiplayerManager" type="Node" parent="."]
+[node name="MultiplayerManager" type="Node" parent="." unique_id=1261641094]
 script = ExtResource("8_mp_manager")
 
-[node name="Player" parent="." instance=ExtResource("2_player_scene")]
+[node name="Player" parent="." unique_id=2090837095 instance=ExtResource("2_player_scene")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)
 
-[node name="Partner" type="CharacterBody3D" parent="."]
+[node name="Partner" type="CharacterBody3D" parent="." unique_id=1451579060]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.5, 0.5)
 script = ExtResource("5_partner_script")
 
-[node name="EskisehirCar" type="CharacterBody3D" parent="."]
+[node name="EskisehirCar" type="CharacterBody3D" parent="." unique_id=229681614]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.5, 0.15, 2.5)
 script = ExtResource("4_car_script")
 
-[node name="GameUI" type="CanvasLayer" parent="."]
+[node name="GameUI" type="CanvasLayer" parent="." unique_id=480356457]
 script = ExtResource("3_game_ui")
