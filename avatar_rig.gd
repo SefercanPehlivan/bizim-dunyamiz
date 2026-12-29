@@ -124,14 +124,97 @@ func _try_load_glb(glb_path: String, target_height: float) -> bool:
 
 	# Skeleton3D bul ve Avaturn / Mixamo kemik indekslerini önbelleğe al
 	_skeleton = _find_skeleton(_glb_root)
+	_try_load_external_animations()
 	if _skeleton != null:
 		_map_skeleton_bones()
 		# İlk karede T-Pose görünmemesi için doğrudan Idle pozunu uygula
-		if not _has_glb_anims:
+		if not _anim_map.has("idle"):
 			_apply_procedural_skeleton_pose("idle", 0.0, 1.0, true)
 
 	print("[Avatar] GLB yüklendi: %s (hedef boy: %.2fm | iskelet kemik eşleşme: %d)" % [glb_path, target_height, _bone_ids.size()])
 	return true
+
+
+func _try_load_external_animations() -> void:
+	# res://assets/animations/ klasörüne ileride Mixamo .glb animasyonları atılırsa otomatik yükle
+	if _glb_root == null:
+		return
+	var state_keys: PackedStringArray = PackedStringArray(["idle", "walk", "run", "sit", "hug", "kiss", "carry", "carried"])
+	var found_paths: Dictionary = {}
+	var dir := DirAccess.open("res://assets/animations")
+	if dir != null:
+		dir.list_dir_begin()
+		var fname := dir.get_next()
+		while not fname.is_empty():
+			if not dir.current_is_dir():
+				var low := fname.to_lower()
+				if low.ends_with(".glb") and not low.ends_with(".import"):
+					var base := low.get_basename()
+					for sk in state_keys:
+						if base == sk or base.begins_with(sk + "_"):
+							if not found_paths.has(sk):
+								found_paths[sk] = "res://assets/animations/" + fname
+			fname = dir.get_next()
+		dir.list_dir_end()
+
+	for sk in state_keys:
+		if not found_paths.has(sk):
+			var candidate := "res://assets/animations/%s.glb" % sk
+			if ResourceLoader.exists(candidate):
+				found_paths[sk] = candidate
+
+	if found_paths.is_empty():
+		return
+
+	if _anim_player == null:
+		_anim_player = AnimationPlayer.new()
+		_anim_player.name = "ExternalAnimPlayer"
+		_glb_root.add_child(_anim_player)
+
+	var ext_lib := AnimationLibrary.new()
+	var loaded_count := 0
+	for sk in found_paths.keys():
+		var anim := _extract_first_animation(str(found_paths[sk]))
+		if anim != null:
+			var aname := StringName(str(sk))
+			ext_lib.add_animation(aname, anim)
+			_anim_map[str(sk)] = StringName("ext/" + str(sk))
+			loaded_count += 1
+
+	if loaded_count > 0:
+		if _anim_player.has_animation_library("ext"):
+			_anim_player.remove_animation_library("ext")
+		_anim_player.add_animation_library("ext", ext_lib)
+		_has_glb_anims = true
+		print("[Avatar] Harici Mixamo animasyonları yüklendi: %d adet" % loaded_count)
+
+
+func _extract_first_animation(glb_path: String) -> Animation:
+	var scene_root: Node = null
+	if ResourceLoader.exists(glb_path):
+		var res := ResourceLoader.load(glb_path)
+		if res is PackedScene:
+			scene_root = (res as PackedScene).instantiate()
+	if scene_root == null and FileAccess.file_exists(glb_path):
+		var doc := GLTFDocument.new()
+		var state := GLTFState.new()
+		if doc.append_from_file(ProjectSettings.globalize_path(glb_path), state) == OK:
+			scene_root = doc.generate_scene(state)
+	if scene_root == null:
+		return null
+
+	var ap := _find_animation_player(scene_root)
+	var out_anim: Animation = null
+	if ap != null:
+		for aname in ap.get_animation_list():
+			if str(aname).to_lower() == "reset":
+				continue
+			var src := ap.get_animation(aname)
+			if src != null:
+				out_anim = src.duplicate() as Animation
+				break
+	scene_root.queue_free()
+	return out_anim
 
 
 func _map_skeleton_bones() -> void:
@@ -273,12 +356,14 @@ func _apply_procedural_skeleton_pose(state: String, move_speed: float, delta: fl
 			l_fore_q = _q_axis(Vector3.UP, -84.0)
 			r_fore_q = _q_axis(Vector3.UP, 84.0)
 	elif state == "carry":
-		# Kucağında taşıma (Oyuncu): kollar göğüs önünde yatay destek pozunda, yürürken bacaklar doğal sallanır
-		spine_q = _q_axis(Vector3.RIGHT, -4.0)
-		l_arm_q = _q_axis(Vector3.UP, -56.0) * _q_axis(Vector3.BACK, -42.0)
-		r_arm_q = _q_axis(Vector3.UP, 56.0) * _q_axis(Vector3.BACK, 42.0)
-		l_fore_q = _q_axis(Vector3.UP, -82.0)
-		r_fore_q = _q_axis(Vector3.UP, 82.0)
+		# Gelin kucağı taşıma (Taşıyan): sol kol sırt üstü destek, sağ kol diz altı kavrama
+		spine_q = _q_axis(Vector3.RIGHT, -5.0)
+		chest_q = _q_axis(Vector3.RIGHT, -3.0)
+		head_q = _q_axis(Vector3.RIGHT, 8.0) * _q_axis(Vector3.UP, 14.0) * _q_axis(Vector3.BACK, 4.0)
+		l_arm_q = _q_axis(Vector3.UP, -62.0) * _q_axis(Vector3.BACK, -34.0)
+		r_arm_q = _q_axis(Vector3.UP, 58.0) * _q_axis(Vector3.BACK, 48.0)
+		l_fore_q = _q_axis(Vector3.UP, -96.0) * _q_axis(Vector3.RIGHT, -12.0)
+		r_fore_q = _q_axis(Vector3.UP, 94.0) * _q_axis(Vector3.RIGHT, 10.0)
 		if move_speed > 0.25:
 			var is_running := move_speed > 9.5
 			_walk_phase += delta * clampf(move_speed * 1.1, 6.0, 13.0)
@@ -291,17 +376,19 @@ func _apply_procedural_skeleton_pose(state: String, move_speed: float, delta: fl
 			r_leg_q = _q_axis(Vector3.RIGHT, maxf(0.0, c) * (leg_amp * 0.9) + 4.0)
 			target_y_offset = absf(c) * 0.025
 	elif state == "carried":
-		# Kucakta taşınma (Partner): dizler nazikçe bükülü, kollar oyuncunun boynuna doğru sarılı, baş omuza yaslı
-		spine_q = _q_axis(Vector3.RIGHT, 8.0)
-		head_q = _q_axis(Vector3.RIGHT, 10.0) * _q_axis(Vector3.BACK, -14.0)
-		l_arm_q = _q_axis(Vector3.UP, -62.0) * _q_axis(Vector3.BACK, -22.0)
-		r_arm_q = _q_axis(Vector3.UP, 62.0) * _q_axis(Vector3.BACK, 22.0)
+		# Gelin kucağı (Taşınan): kalça/bel hafif kıvrık, dizler doğal bükülü, baş omza yaslı, bir kol boyna dolalı
+		var sway := sin(_anim_time * 2.2) * 1.5
+		spine_q = _q_axis(Vector3.RIGHT, 14.0) * _q_axis(Vector3.BACK, -8.0 + sway * 0.3)
+		chest_q = _q_axis(Vector3.RIGHT, 10.0)
+		head_q = _q_axis(Vector3.RIGHT, 12.0) * _q_axis(Vector3.UP, -18.0) * _q_axis(Vector3.BACK, -16.0)
+		r_arm_q = _q_axis(Vector3.UP, 74.0) * _q_axis(Vector3.BACK, 16.0)
+		r_fore_q = _q_axis(Vector3.UP, 98.0)
+		l_arm_q = _q_axis(Vector3.UP, -54.0) * _q_axis(Vector3.BACK, -42.0)
 		l_fore_q = _q_axis(Vector3.UP, -88.0)
-		r_fore_q = _q_axis(Vector3.UP, 88.0)
-		l_uleg_q = _q_axis(Vector3.RIGHT, -46.0)
-		r_uleg_q = _q_axis(Vector3.RIGHT, -42.0)
-		l_leg_q = _q_axis(Vector3.RIGHT, 74.0)
-		r_leg_q = _q_axis(Vector3.RIGHT, 70.0)
+		l_uleg_q = _q_axis(Vector3.RIGHT, -62.0) * _q_axis(Vector3.UP, 6.0)
+		r_uleg_q = _q_axis(Vector3.RIGHT, -54.0) * _q_axis(Vector3.UP, -4.0)
+		l_leg_q = _q_axis(Vector3.RIGHT, 86.0)
+		r_leg_q = _q_axis(Vector3.RIGHT, 78.0)
 	elif state == "shiver":
 		# Üşüme (Partner): kollar göğüste toplanmış, hafif titreme ve el ovuşturma
 		var trem := sin(_anim_time * 18.0) * 1.6
@@ -518,9 +605,12 @@ func _add_box(parent: Node3D, part_name: String, box_size: Vector3, pos: Vector3
 
 func update_animation(state: String, move_speed: float, delta: float) -> void:
 	if _using_glb:
-		if _has_glb_anims and _anim_player != null:
-			_update_glb_animation(state, delta)
+		var anim_key := "run" if (state == "walk" and move_speed > 9.5 and _anim_map.has("run")) else state
+		if _has_glb_anims and _anim_player != null and _anim_map.has(anim_key):
+			_update_glb_animation(anim_key, delta)
 		elif _skeleton != null:
+			if _anim_player != null and _anim_player.is_playing():
+				_anim_player.stop()
 			_apply_procedural_skeleton_pose(state, move_speed, delta)
 		return
 	_update_procedural_animation(state, move_speed, delta)

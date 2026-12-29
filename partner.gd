@@ -426,10 +426,11 @@ func _physics_process(delta: float) -> void:
 			var holder_yaw: float = float(_carry_holder.call("get_avatar_yaw")) if _carry_holder.has_method("get_avatar_yaw") else _carry_holder.rotation.y
 			var fwd := Vector3(-sin(holder_yaw), 0.0, -cos(holder_yaw))
 			var right := Vector3(cos(holder_yaw), 0.0, -sin(holder_yaw))
-			# Yatay kucak taşıma (bridal carry): baş oyuncunun sol omzuna yaslı
-			global_position = _carry_holder.global_position + fwd * 0.42 + right * (-0.18) + Vector3(0.0, 1.06, 0.0)
-			var carry_basis := Basis(Vector3.UP, holder_yaw + PI * 0.5) * Basis(Vector3.FORWARD, deg_to_rad(-76.0))
+			# Gerçekçi "gelin kucağı" (bridal carry): göğse yakın, kalça merkezli, baş sol omza yaslı hafif yatış
+			var carry_basis := Basis(Vector3.UP, holder_yaw + PI) * Basis(Vector3.BACK, deg_to_rad(-68.0)) * Basis(Vector3.RIGHT, deg_to_rad(18.0))
+			var pelvis_target := _carry_holder.global_position + fwd * 0.36 + right * 0.20 + Vector3(0.0, 1.04, 0.0)
 			global_basis = carry_basis
+			global_position = pelvis_target - carry_basis * Vector3(0.0, 0.84, 0.0)
 		_avatar_rig.call("update_animation", "carried", 0.0, delta)
 		return
 

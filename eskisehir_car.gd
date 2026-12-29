@@ -176,22 +176,45 @@ func _setup_radio() -> void:
 
 func _scan_music_folder() -> void:
 	_radio_tracks.clear()
+	var seen: Dictionary = {}
 	var dir := DirAccess.open("res://assets/music")
-	if dir == null:
-		return
-	dir.list_dir_begin()
-	var fname := dir.get_next()
-	while not fname.is_empty():
-		if not dir.current_is_dir():
-			var low := fname.to_lower()
-			if (low.ends_with(".mp3") or low.ends_with(".ogg")) and not low.ends_with(".import"):
-				var display := fname.get_basename().replace("_", " ")
+	if dir != null:
+		dir.list_dir_begin()
+		var fname := dir.get_next()
+		while not fname.is_empty():
+			if not dir.current_is_dir():
+				var real_name := fname
+				# WebGL / .pck exportta kaynaklar .import/.remap uzantılı görünebilir
+				if real_name.ends_with(".import"):
+					real_name = real_name.substr(0, real_name.length() - 7)
+				elif real_name.ends_with(".remap"):
+					real_name = real_name.substr(0, real_name.length() - 6)
+				var low := real_name.to_lower()
+				if (low.ends_with(".mp3") or low.ends_with(".ogg")) and not seen.has(real_name):
+					seen[real_name] = true
+					var display := real_name.get_basename().replace("_", " ")
+					_radio_tracks.append({
+						"name": display,
+						"path": "res://assets/music/" + real_name,
+					})
+			fname = dir.get_next()
+		dir.list_dir_end()
+
+	# WebGL .pck yedek kontrolü (DirAccess kısıtlıysa bilinen dosya adlarını ResourceLoader ile bul)
+	var fallback_names: PackedStringArray = PackedStringArray([
+		"song_1.mp3", "song_2.mp3", "song_3.mp3", "sarki_1.mp3", "sarki_2.mp3", "sarki_3.mp3",
+		"radyo.mp3", "music.mp3", "song_1.ogg", "sarki_1.ogg",
+	])
+	for fallback_name in fallback_names:
+		if not seen.has(fallback_name):
+			var p: String = "res://assets/music/" + fallback_name
+			if ResourceLoader.exists(p):
+				seen[fallback_name] = true
 				_radio_tracks.append({
-					"name": display,
-					"path": "res://assets/music/" + fname,
+					"name": fallback_name.get_basename().replace("_", " "),
+					"path": p,
 				})
-		fname = dir.get_next()
-	dir.list_dir_end()
+
 	_radio_tracks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return str(a["name"]).naturalnocasecmp_to(str(b["name"])) < 0
 	)

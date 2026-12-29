@@ -51,14 +51,14 @@ var _weather_particles: CPUParticles3D = null
 var _snow_mesh: BoxMesh = null
 var _rain_mesh: BoxMesh = null
 
-# Gündüz varsayılan sahne renk/açı yedeği (Gün Batımı dönüşü için)
+# Gündüz varsayılan sahne renk/açı yedeği (doğal sıcak gün ışığı + mavi-gri gökyüzü dengesi)
 var _day_sun_basis: Basis = Basis.IDENTITY
-var _day_sun_color: Color = Color(1.0, 0.95, 0.88)
-var _day_sky_top: Color = Color(0.32, 0.52, 0.78)
-var _day_sky_horizon: Color = Color(0.74, 0.79, 0.84)
-var _day_ground_horizon: Color = Color(0.68, 0.72, 0.74)
-var _day_ambient_color: Color = Color(0.62, 0.60, 0.56)
-var _day_fog_color: Color = Color(0.74, 0.79, 0.84)
+var _day_sun_color: Color = Color(1.0, 0.96, 0.89)
+var _day_sky_top: Color = Color(0.28, 0.48, 0.74)
+var _day_sky_horizon: Color = Color(0.76, 0.82, 0.88)
+var _day_ground_horizon: Color = Color(0.64, 0.69, 0.73)
+var _day_ambient_color: Color = Color(0.56, 0.62, 0.70)
+var _day_fog_color: Color = Color(0.75, 0.81, 0.87)
 
 # UI bileşenleri
 var _backdrop: ColorRect
@@ -499,8 +499,8 @@ func _apply_graphics_profile(mode: int) -> void:
 			_sun.light_energy = 1.32
 		else:
 			_sun.transform.basis = _day_sun_basis
-			_sun.light_color = _day_sun_color
-			_sun.light_energy = 1.18 if is_high else 1.08
+			_sun.light_color = Color(1.0, 0.96, 0.89)
+			_sun.light_energy = 1.24 if is_high else 1.14
 
 		if is_high:
 			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
@@ -549,10 +549,10 @@ func _apply_graphics_profile(mode: int) -> void:
 				sky_mat.sky_top_color = _day_sky_top
 				sky_mat.sky_horizon_color = _day_sky_horizon
 				sky_mat.ground_horizon_color = _day_ground_horizon
-			env.ambient_light_color = _day_ambient_color
-			env.ambient_light_energy = 0.55
-			env.fog_light_color = _day_fog_color
-			env.fog_sky_affect = 0.35
+			env.ambient_light_color = Color(0.56, 0.62, 0.70)
+			env.ambient_light_energy = 0.54
+			env.fog_light_color = Color(0.75, 0.81, 0.87)
+			env.fog_sky_affect = 0.42
 
 		# Sinematik Filmic tonemap + Yüksek Kalite / Gün Batımı / Gece modlarında yumuşak glow
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC

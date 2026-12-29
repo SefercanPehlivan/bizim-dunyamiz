@@ -8,6 +8,13 @@ extends Node3D
 ## - 4 açık hava Porsuk kafesi (her biri tek çok-yüzeyli ArrayMesh)
 ## - Kestaneci / Salep tezgâhı, Sokak Müzisyeni (35m nota sınırı), Espark Yılbaşı Ağacı
 
+enum PetState {
+	WANDER = 0,
+	SIT_GROOM = 1,
+	APPROACH_PLAYER = 2,
+	HAPPY = 3,
+}
+
 const NPC_LINES: PackedStringArray = [
 	"İyi akşamlar!",
 	"Hava buz gibi bugün",
@@ -25,6 +32,7 @@ var _npcs: Array[Dictionary] = []
 var _ducks: Array[Dictionary] = []
 var _pets: Array[Dictionary] = []
 var _birds: Array[Dictionary] = []
+var _building_rects: Array[Rect2] = []
 var _musician_arm: Node3D = null
 var _musician_pos: Vector3 = Vector3.ZERO
 var _note_timer: float = 0.0
@@ -64,8 +72,20 @@ func _on_city_data_ready(data: Dictionary) -> void:
 	_ducks.clear()
 	_pets.clear()
 	_birds.clear()
+	_building_rects.clear()
 	_glow_mats.clear()
 	_musician_arm = null
+
+	for bld in data.get("buildings", []):
+		if bld is PackedVector2Array and bld.size() >= 3:
+			var min_v: Vector2 = bld[0]
+			var max_v: Vector2 = bld[0]
+			for bp in bld:
+				min_v.x = minf(min_v.x, bp.x)
+				min_v.y = minf(min_v.y, bp.y)
+				max_v.x = maxf(max_v.x, bp.x)
+				max_v.y = maxf(max_v.y, bp.y)
+			_building_rects.append(Rect2(min_v, max_v - min_v).grow(0.5))
 
 	var espark_pos := Vector2(30.0, -295.0)
 	var adalar_pos := Vector2(100.0, 325.0)
@@ -85,7 +105,7 @@ func _on_city_data_ready(data: Dictionary) -> void:
 
 	_spawn_pedestrians(footways, adalar_pos, doktorlar_pos, espark_pos)
 	_spawn_porsuk_ducks(porsuk_pts)
-	_spawn_street_pets(adalar_pos, espark_pos, doktorlar_pos)
+	_spawn_street_pets(adalar_pos, espark_pos, doktorlar_pos, porsuk_pts)
 	_spawn_sky_birds()
 	_spawn_porsuk_cafes(adalar_pos)
 	_spawn_kestaneci_stall(adalar_pos)
@@ -100,6 +120,86 @@ func _safe_dry(pos_xz: Vector2) -> Vector2:
 	if _city_gen != null and _city_gen.has_method("find_nearest_dry_position"):
 		return _city_gen.call("find_nearest_dry_position", pos_xz)
 	return pos_xz
+
+
+func _is_pet_spot_blocked(pos_xz: Vector2) -> bool:
+	if _city_gen != null and _city_gen.has_method("is_position_in_water"):
+		if bool(_city_gen.call("is_position_in_water", pos_xz)):
+			return true
+	for r in _building_rects:
+		if r.has_point(pos_xz):
+			return true
+	return false
+
+
+func _load_glb_packed_scene(glb_path: String) -> PackedScene:
+	if ResourceLoader.exists(glb_path):
+		var res := ResourceLoader.load(glb_path)
+		if res is PackedScene:
+			return res as PackedScene
+	return null
+
+
+func _instantiate_normalized_glb(packed: PackedScene, glb_path: String, target_height: float) -> Node3D:
+	var loaded: Node3D = null
+	if packed != null:
+		var inst := packed.instantiate()
+		if inst is Node3D:
+			loaded = inst as Node3D
+	elif FileAccess.file_exists(glb_path):
+		var doc := GLTFDocument.new()
+		var state := GLTFState.new()
+		if doc.append_from_file(ProjectSettings.globalize_path(glb_path), state) == OK:
+			var gen := doc.generate_scene(state)
+			if gen is Node3D:
+				loaded = gen as Node3D
+	if loaded == null:
+		return null
+
+	var wrapper := Node3D.new()
+	wrapper.add_child(loaded)
+	loaded.rotation.y = PI
+	var aabb := AABB()
+	var has_any := false
+	var stack: Array[Node] = [loaded]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if mi.mesh != null:
+				var b := mi.mesh.get_aabb()
+				aabb = b if not has_any else aabb.merge(b)
+				has_any = true
+		for ch in cur.get_children():
+			stack.append(ch)
+	if has_any and aabb.size.y > 0.05:
+		var sf := target_height / aabb.size.y
+		loaded.scale = Vector3(sf, sf, sf)
+		loaded.position.y = -aabb.position.y * sf
+	return wrapper
+
+
+func _scan_npc_glb_paths() -> Array[String]:
+	var paths: Array[String] = []
+	var seen: Dictionary = {}
+	var dir := DirAccess.open("res://assets/npcs")
+	if dir != null:
+		dir.list_dir_begin()
+		var fname := dir.get_next()
+		while not fname.is_empty():
+			if not dir.current_is_dir():
+				var low := fname.to_lower()
+				if low.ends_with(".glb") and not low.ends_with(".import"):
+					seen[fname] = true
+					paths.append("res://assets/npcs/" + fname)
+			fname = dir.get_next()
+		dir.list_dir_end()
+	for known in ["npc_1.glb", "npc_2.glb", "npc_3.glb", "yaya_1.glb", "yaya_2.glb"]:
+		if not seen.has(known) and ResourceLoader.exists("res://assets/npcs/" + known):
+			paths.append("res://assets/npcs/" + known)
+	paths.sort()
+	return paths
 
 
 func _add_box(parent: Node3D, bsize: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
@@ -254,6 +354,12 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 	var shared_leg_box := BoxMesh.new()
 	shared_leg_box.size = Vector3(0.13, 0.68, 0.14)
 
+	# res://assets/npcs/ içinde .glb varsa paylaşılan kaynak olarak yükle
+	var npc_glb_paths := _scan_npc_glb_paths()
+	var npc_glb_scenes: Array[PackedScene] = []
+	for np in npc_glb_paths:
+		npc_glb_scenes.append(_load_glb_packed_scene(np))
+
 	for i in range(routes.size()):
 		var r: Dictionary = routes[i]
 		var a: Vector2 = r["a"]
@@ -265,40 +371,52 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 		npc.add_to_group("interactive_npc")
 		npc_root.add_child(npc)
 
-		var torso_mi := MeshInstance3D.new()
-		torso_mi.mesh = body_meshes[c_idx]
-		torso_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		npc.add_child(torso_mi)
+		var arm_r: Node3D = null
+		var leg_l: Node3D = null
+		var leg_r: Node3D = null
+		var used_glb := false
+		if not npc_glb_paths.is_empty():
+			var g_idx := i % npc_glb_paths.size()
+			var glb_inst := _instantiate_normalized_glb(npc_glb_scenes[g_idx], npc_glb_paths[g_idx], 1.72)
+			if glb_inst != null:
+				npc.add_child(glb_inst)
+				used_glb = true
 
-		var arm_r := Node3D.new()
-		arm_r.position = Vector3(0.24, 1.24, 0.0)
-		npc.add_child(arm_r)
-		var arm_mi := MeshInstance3D.new()
-		arm_mi.mesh = shared_arm_box
-		arm_mi.material_override = coat_mats[c_idx]
-		arm_mi.position = Vector3(0.0, -0.22, 0.0)
-		arm_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		arm_r.add_child(arm_mi)
+		if not used_glb:
+			var torso_mi := MeshInstance3D.new()
+			torso_mi.mesh = body_meshes[c_idx]
+			torso_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			npc.add_child(torso_mi)
 
-		var leg_l := Node3D.new()
-		leg_l.position = Vector3(-0.10, 0.72, 0.0)
-		npc.add_child(leg_l)
-		var ll_mi := MeshInstance3D.new()
-		ll_mi.mesh = shared_leg_box
-		ll_mi.material_override = pants_mat
-		ll_mi.position = Vector3(0.0, -0.34, 0.0)
-		ll_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		leg_l.add_child(ll_mi)
+			arm_r = Node3D.new()
+			arm_r.position = Vector3(0.24, 1.24, 0.0)
+			npc.add_child(arm_r)
+			var arm_mi := MeshInstance3D.new()
+			arm_mi.mesh = shared_arm_box
+			arm_mi.material_override = coat_mats[c_idx]
+			arm_mi.position = Vector3(0.0, -0.22, 0.0)
+			arm_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			arm_r.add_child(arm_mi)
 
-		var leg_r := Node3D.new()
-		leg_r.position = Vector3(0.10, 0.72, 0.0)
-		npc.add_child(leg_r)
-		var lr_mi := MeshInstance3D.new()
-		lr_mi.mesh = shared_leg_box
-		lr_mi.material_override = pants_mat
-		lr_mi.position = Vector3(0.0, -0.34, 0.0)
-		lr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		leg_r.add_child(lr_mi)
+			leg_l = Node3D.new()
+			leg_l.position = Vector3(-0.10, 0.72, 0.0)
+			npc.add_child(leg_l)
+			var ll_mi := MeshInstance3D.new()
+			ll_mi.mesh = shared_leg_box
+			ll_mi.material_override = pants_mat
+			ll_mi.position = Vector3(0.0, -0.34, 0.0)
+			ll_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			leg_l.add_child(ll_mi)
+
+			leg_r = Node3D.new()
+			leg_r.position = Vector3(0.10, 0.72, 0.0)
+			npc.add_child(leg_r)
+			var lr_mi := MeshInstance3D.new()
+			lr_mi.mesh = shared_leg_box
+			lr_mi.material_override = pants_mat
+			lr_mi.position = Vector3(0.0, -0.34, 0.0)
+			lr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			leg_r.add_child(lr_mi)
 
 		var lbl := Label3D.new()
 		lbl.visible = false
@@ -401,19 +519,108 @@ func _spawn_porsuk_ducks(porsuk_pts: PackedVector2Array) -> void:
 		})
 
 
-func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos: Vector2) -> void:
+func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos: Vector2, porsuk_pts: PackedVector2Array) -> void:
 	var root := Node3D.new()
 	root.name = "SokakHayvanlari"
 	add_child(root)
 
+	var porsuk_mid := adalar_pos + Vector2(-18.0, -4.0)
+	var porsuk_east := adalar_pos + Vector2(28.0, -5.0)
+	if porsuk_pts.size() >= 6:
+		porsuk_mid = _safe_dry(porsuk_pts[int(porsuk_pts.size() * 0.35)] + Vector2(0.0, -11.0))
+		porsuk_east = _safe_dry(porsuk_pts[int(porsuk_pts.size() * 0.70)] + Vector2(0.0, -11.0))
+
+	# 14 Eskişehir sokak hayvanı (başlangıç, Adalar, Porsuk kıyısı, Espark önü, Doktorlar)
 	var specs := [
-		{"pos": _safe_dry(Vector2(-2.2, -3.2)), "is_dog": false, "col": Color(0.88, 0.56, 0.24), "name": "Sarman Kedi"},
-		{"pos": _safe_dry(adalar_pos + Vector2(-6.0, -4.0)), "is_dog": true, "col": Color(0.76, 0.62, 0.42), "name": "Porsuk Dostu"},
-		{"pos": _safe_dry(adalar_pos + Vector2(14.0, -5.0)), "is_dog": false, "col": Color(0.24, 0.24, 0.26), "name": "Kömür"},
-		{"pos": _safe_dry(espark_pos + Vector2(-7.0, 19.0)), "is_dog": true, "col": Color(0.42, 0.30, 0.22), "name": "Karamel"},
-		{"pos": _safe_dry(espark_pos + Vector2(8.0, 20.0)), "is_dog": false, "col": Color(0.94, 0.92, 0.88), "name": "Pamuk"},
-		{"pos": _safe_dry(doktorlar_pos + Vector2(-5.0, 4.0)), "is_dog": true, "col": Color(0.84, 0.72, 0.48), "name": "Tarçın"},
+		{"pos": _safe_dry(Vector2(-2.2, -3.2)), "is_dog": false, "col_idx": 0, "name": "Sarman"},
+		{"pos": _safe_dry(Vector2(5.4, -4.6)), "is_dog": true, "col_idx": 1, "name": "Boncuk"},
+		{"pos": _safe_dry(adalar_pos + Vector2(-6.0, -4.0)), "is_dog": true, "col_idx": 1, "name": "Porsuk Dostu"},
+		{"pos": _safe_dry(adalar_pos + Vector2(14.0, -5.0)), "is_dog": false, "col_idx": 2, "name": "Kömür"},
+		{"pos": _safe_dry(adalar_pos + Vector2(3.0, -8.5)), "is_dog": false, "col_idx": 4, "name": "Mırmır"},
+		{"pos": porsuk_mid, "is_dog": true, "col_idx": 3, "name": "Zeytin"},
+		{"pos": porsuk_east, "is_dog": false, "col_idx": 0, "name": "Fındık"},
+		{"pos": _safe_dry(espark_pos + Vector2(-7.0, 19.0)), "is_dog": true, "col_idx": 3, "name": "Karamel"},
+		{"pos": _safe_dry(espark_pos + Vector2(8.0, 20.0)), "is_dog": false, "col_idx": 4, "name": "Pamuk"},
+		{"pos": _safe_dry(espark_pos + Vector2(-13.0, 25.0)), "is_dog": false, "col_idx": 5, "name": "Duman"},
+		{"pos": _safe_dry(espark_pos + Vector2(13.0, 26.0)), "is_dog": true, "col_idx": 5, "name": "Pati"},
+		{"pos": _safe_dry(doktorlar_pos + Vector2(-5.0, 4.0)), "is_dog": true, "col_idx": 1, "name": "Tarçın"},
+		{"pos": _safe_dry(doktorlar_pos + Vector2(9.0, -4.0)), "is_dog": false, "col_idx": 2, "name": "Tekir"},
+		{"pos": _safe_dry(doktorlar_pos + Vector2(-14.0, -3.0)), "is_dog": true, "col_idx": 3, "name": "Paşa"},
 	]
+
+	# Otomatik .glb yuvası (res://assets/animals/cat.glb ve dog.glb)
+	var cat_glb_path := "res://assets/animals/cat.glb"
+	var dog_glb_path := "res://assets/animals/dog.glb"
+	var cat_glb_scene := _load_glb_packed_scene(cat_glb_path)
+	var dog_glb_scene := _load_glb_packed_scene(dog_glb_path)
+
+	# Paylaşılan prosedürel kürk renkleri, burun/kulak materyalleri ve birleştirilmiş gövde/baş meshleri
+	var fur_palette: Array[Color] = [
+		Color(0.88, 0.56, 0.24), # 0: Sarman
+		Color(0.78, 0.64, 0.44), # 1: Açık bal / kum
+		Color(0.22, 0.22, 0.25), # 2: Siyah / füme
+		Color(0.46, 0.32, 0.22), # 3: Karamel kahve
+		Color(0.93, 0.91, 0.87), # 4: Krem / beyaz
+		Color(0.56, 0.58, 0.62), # 5: Gri / duman
+	]
+	var nose_mat := StandardMaterial3D.new()
+	nose_mat.albedo_color = Color(0.14, 0.11, 0.12)
+	nose_mat.roughness = 0.45
+	var ear_inner_mat := StandardMaterial3D.new()
+	ear_inner_mat.albedo_color = Color(0.86, 0.58, 0.62)
+	ear_inner_mat.roughness = 0.75
+
+	var fur_mats: Array[StandardMaterial3D] = []
+	var cat_body_meshes: Array[ArrayMesh] = []
+	var cat_head_meshes: Array[ArrayMesh] = []
+	var dog_body_meshes: Array[ArrayMesh] = []
+	var dog_head_meshes: Array[ArrayMesh] = []
+
+	for col in fur_palette:
+		var fm := StandardMaterial3D.new()
+		fm.albedo_color = col
+		fm.roughness = 0.82
+		fur_mats.append(fm)
+
+		# Kedi (orantılı ince gövde, sivri kulaklar, burun)
+		var cs := 0.78
+		var cb: Dictionary = {}
+		_batch_cylinder(cb, fm, 0.12 * cs, 0.13 * cs, 0.46 * cs, 8, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, 0.25 * cs, 0.0)))
+		for lx: float in [-0.075, 0.075]:
+			for lz: float in [-0.15, 0.15]:
+				_batch_cylinder(cb, fm, 0.032 * cs, 0.028 * cs, 0.22 * cs, 6, Transform3D(Basis.IDENTITY, Vector3(lx * cs, 0.11 * cs, lz * cs)))
+		cat_body_meshes.append(_commit_batches_to_mesh(cb))
+
+		var ch: Dictionary = {}
+		_batch_box(ch, fm, Vector3(0.20 * cs, 0.18 * cs, 0.20 * cs), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.04 * cs, -0.04 * cs)))
+		_batch_box(ch, fm, Vector3(0.10 * cs, 0.08 * cs, 0.08 * cs), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.01 * cs, -0.15 * cs)))
+		_batch_box(ch, nose_mat, Vector3(0.04 * cs, 0.03 * cs, 0.03 * cs), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.02 * cs, -0.19 * cs)))
+		for ex: float in [-0.065, 0.065]:
+			_batch_cylinder(ch, fm, 0.008 * cs, 0.042 * cs, 0.09 * cs, 4, Transform3D(Basis.IDENTITY, Vector3(ex * cs, 0.15 * cs, -0.02 * cs)))
+			_batch_box(ch, ear_inner_mat, Vector3(0.03 * cs, 0.04 * cs, 0.02 * cs), Transform3D(Basis.IDENTITY, Vector3(ex * cs, 0.14 * cs, -0.04 * cs)))
+		cat_head_meshes.append(_commit_batches_to_mesh(ch))
+
+		# Köpek (daha dolgun gövde, uzun burun/ağız, sarkık kulaklar)
+		var ds := 1.18
+		var db: Dictionary = {}
+		_batch_cylinder(db, fm, 0.14 * ds, 0.15 * ds, 0.54 * ds, 8, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, 0.29 * ds, 0.0)))
+		for lx: float in [-0.09, 0.09]:
+			for lz: float in [-0.18, 0.18]:
+				_batch_cylinder(db, fm, 0.038 * ds, 0.032 * ds, 0.26 * ds, 6, Transform3D(Basis.IDENTITY, Vector3(lx * ds, 0.13 * ds, lz * ds)))
+		dog_body_meshes.append(_commit_batches_to_mesh(db))
+
+		var dh: Dictionary = {}
+		_batch_box(dh, fm, Vector3(0.22 * ds, 0.21 * ds, 0.24 * ds), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.05 * ds, -0.05 * ds)))
+		_batch_box(dh, fm, Vector3(0.12 * ds, 0.10 * ds, 0.14 * ds), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.01 * ds, -0.20 * ds)))
+		_batch_box(dh, nose_mat, Vector3(0.055 * ds, 0.045 * ds, 0.04 * ds), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.03 * ds, -0.27 * ds)))
+		for ex: float in [-0.11, 0.11]:
+			_batch_box(dh, fm, Vector3(0.05 * ds, 0.14 * ds, 0.09 * ds), Transform3D(Basis(Vector3.BACK, signf(ex) * 0.25), Vector3(ex * ds, 0.06 * ds, -0.02 * ds)))
+		dog_head_meshes.append(_commit_batches_to_mesh(dh))
+
+	var tail_box_cat := BoxMesh.new()
+	tail_box_cat.size = Vector3(0.042, 0.24, 0.042)
+	var tail_box_dog := BoxMesh.new()
+	tail_box_dog.size = Vector3(0.065, 0.26, 0.065)
 
 	for i in range(specs.size()):
 		var sp: Dictionary = specs[i]
@@ -425,38 +632,89 @@ func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos:
 		pet.set_meta("pet_idx", i)
 		root.add_child(pet)
 
-		var fur_mat := StandardMaterial3D.new()
-		fur_mat.albedo_color = sp["col"]
-		fur_mat.roughness = 0.82
-
 		var is_dog: bool = bool(sp["is_dog"])
-		var s := 1.25 if is_dog else 0.78
+		var c_idx: int = int(sp["col_idx"]) % fur_mats.size()
+		var s := 1.18 if is_dog else 0.78
 
-		# Gövde + baş + 4 bacak tek ArrayMesh içinde
-		var batches: Dictionary = {}
-		_batch_box(batches, fur_mat, Vector3(0.26 * s, 0.24 * s, 0.52 * s), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.26 * s, 0.0)))
-		_batch_box(batches, fur_mat, Vector3(0.22 * s, 0.22 * s, 0.24 * s), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.40 * s, -0.28 * s)))
-		for lx: float in [-0.09, 0.09]:
-			for lz: float in [-0.16, 0.16]:
-				_batch_box(batches, fur_mat, Vector3(0.07 * s, 0.22 * s, 0.07 * s), Transform3D(Basis.IDENTITY, Vector3(lx * s, 0.11 * s, lz * s)))
+		var body_root := Node3D.new()
+		pet.add_child(body_root)
+		var head_pivot: Node3D = null
+		var tail: Node3D = null
 
-		var body_mi := MeshInstance3D.new()
-		body_mi.mesh = _commit_batches_to_mesh(batches)
-		body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		pet.add_child(body_mi)
+		var glb_inst: Node3D = null
+		if is_dog and (dog_glb_scene != null or FileAccess.file_exists(dog_glb_path)):
+			glb_inst = _instantiate_normalized_glb(dog_glb_scene, dog_glb_path, 0.58)
+		elif not is_dog and (cat_glb_scene != null or FileAccess.file_exists(cat_glb_path)):
+			glb_inst = _instantiate_normalized_glb(cat_glb_scene, cat_glb_path, 0.36)
 
-		# Sadece sallanan kuyruk pivotu ayrı
-		var tail := Node3D.new()
-		tail.position = Vector3(0.0, 0.32 * s, 0.26 * s)
-		pet.add_child(tail)
-		_add_box(tail, Vector3(0.06 * s, 0.24 * s, 0.06 * s), Vector3(0.0, 0.10 * s, 0.06 * s), fur_mat)
+		if glb_inst != null:
+			body_root.add_child(glb_inst)
+		else:
+			var body_mi := MeshInstance3D.new()
+			body_mi.mesh = dog_body_meshes[c_idx] if is_dog else cat_body_meshes[c_idx]
+			body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			body_root.add_child(body_mi)
 
+			head_pivot = Node3D.new()
+			head_pivot.position = Vector3(0.0, 0.36 * s, -0.22 * s)
+			body_root.add_child(head_pivot)
+			var head_mi := MeshInstance3D.new()
+			head_mi.mesh = dog_head_meshes[c_idx] if is_dog else cat_head_meshes[c_idx]
+			head_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			head_pivot.add_child(head_mi)
+
+			tail = Node3D.new()
+			tail.position = Vector3(0.0, 0.31 * s, 0.24 * s)
+			body_root.add_child(tail)
+			var tail_mi := MeshInstance3D.new()
+			tail_mi.mesh = tail_box_dog if is_dog else tail_box_cat
+			tail_mi.material_override = fur_mats[c_idx]
+			tail_mi.position = Vector3(0.0, 0.11 * s, 0.05 * s)
+			tail_mi.rotation.x = deg_to_rad(-24.0 if is_dog else -12.0)
+			tail_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			tail.add_child(tail_mi)
+
+		var react_lbl := Label3D.new()
+		react_lbl.visible = false
+		react_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		react_lbl.shaded = false
+		react_lbl.position = Vector3(0.0, 0.78 if is_dog else 0.58, 0.0)
+		react_lbl.pixel_size = 0.0052
+		react_lbl.font_size = 32
+		react_lbl.outline_size = 9
+		react_lbl.modulate = Color(1.0, 0.96, 0.88)
+		react_lbl.outline_modulate = Color(0.18, 0.12, 0.14)
+		react_lbl.visibility_range_end = 25.0
+		pet.add_child(react_lbl)
+
+		var init_state := PetState.SIT_GROOM if (i % 3 == 0) else PetState.WANDER
 		_pets.append({
 			"node": pet,
+			"body": body_root,
+			"head": head_pivot,
 			"tail": tail,
+			"label": react_lbl,
+			"is_dog": is_dog,
+			"home": p2,
+			"target": p2,
 			"base_y": 0.04,
+			"state": init_state,
+			"state_timer": 2.0 + float(i % 4) * 1.4,
 			"happy_timer": 0.0,
+			"react_timer": 0.0,
+			"speed": 1.45 if is_dog else 1.15,
+			"phase": float(i) * 1.37,
 		})
+
+
+func _pick_pet_wander_target(home: Vector2) -> Vector2:
+	for _try in range(8):
+		var ang := float(_next_rand() % 360) * PI / 180.0
+		var dist := 2.5 + float(_next_rand() % 55) * 0.1
+		var cand := home + Vector2(cos(ang), sin(ang)) * dist
+		if not _is_pet_spot_blocked(cand):
+			return cand
+	return home
 
 
 func pet_animal(pet_node: Node3D) -> void:
@@ -465,7 +723,14 @@ func pet_animal(pet_node: Node3D) -> void:
 	var idx: int = int(pet_node.get_meta("pet_idx"))
 	if idx < 0 or idx >= _pets.size():
 		return
-	_pets[idx]["happy_timer"] = 2.0
+	var item: Dictionary = _pets[idx]
+	item["state"] = PetState.HAPPY
+	item["happy_timer"] = 2.2
+	var lbl: Label3D = item["label"]
+	if lbl != null:
+		lbl.text = "Hav hav! ❤" if bool(item["is_dog"]) else "Mırrr ❤"
+		lbl.visible = true
+		item["react_timer"] = 2.2
 	if _city_audio != null and _city_audio.has_method("play_interaction_chime"):
 		_city_audio.call("play_interaction_chime")
 
@@ -847,19 +1112,25 @@ func _process(delta: float) -> void:
 		if gt > 0.0:
 			gt -= delta
 			item["greet_timer"] = gt
-			arm_r.rotation.z = deg_to_rad(135.0 + sin(_time_acc * 12.0) * 18.0)
-			leg_l.rotation.x = 0.0
-			leg_r.rotation.x = 0.0
+			if arm_r != null:
+				arm_r.rotation.z = deg_to_rad(135.0 + sin(_time_acc * 12.0) * 18.0)
+			if leg_l != null:
+				leg_l.rotation.x = 0.0
+			if leg_r != null:
+				leg_r.rotation.x = 0.0
 			if gt <= 0.0:
 				(item["label"] as Label3D).visible = false
-				arm_r.rotation.z = 0.0
+				if arm_r != null:
+					arm_r.rotation.z = 0.0
 			continue
 
 		var dp := Vector2(node.global_position.x - p_pos.x, node.global_position.z - p_pos.z).length_squared()
 		var dc := Vector2(node.global_position.x - c_pos.x, node.global_position.z - c_pos.z).length_squared()
 		if dp < 2.2 * 2.2 or dc < 4.5 * 4.5:
-			leg_l.rotation.x = 0.0
-			leg_r.rotation.x = 0.0
+			if leg_l != null:
+				leg_l.rotation.x = 0.0
+			if leg_r != null:
+				leg_r.rotation.x = 0.0
 			continue
 
 		var a: Vector2 = item["a"]
@@ -879,9 +1150,12 @@ func _process(delta: float) -> void:
 		node.rotation.y = atan2(-move_dir.x, -move_dir.y)
 
 		var swing := sin(_time_acc * 6.5 + float(item["phase"])) * 0.42
-		leg_l.rotation.x = swing
-		leg_r.rotation.x = -swing
-		arm_r.rotation.x = -swing * 0.6
+		if leg_l != null:
+			leg_l.rotation.x = swing
+		if leg_r != null:
+			leg_r.rotation.x = -swing
+		if arm_r != null:
+			arm_r.rotation.x = -swing * 0.6
 
 	for d in _ducks:
 		var ang: float = float(d["angle"]) + float(d["speed"]) * delta
@@ -894,18 +1168,123 @@ func _process(delta: float) -> void:
 		dn.position = Vector3(nx, 0.05 + sin(_time_acc * 3.0 + ang) * 0.015, nz)
 		dn.rotation.y = atan2(sin(ang), -cos(ang))
 
+	var p_xz := Vector2(p_pos.x, p_pos.z)
 	for pet in _pets:
-		var tail: Node3D = pet["tail"]
-		var ht: float = float(pet["happy_timer"])
 		var pn: Node3D = pet["node"]
-		if ht > 0.0:
-			ht -= delta
+		var body_root: Node3D = pet["body"]
+		var head_piv: Node3D = pet["head"]
+		var tail: Node3D = pet["tail"]
+		var lbl: Label3D = pet["label"]
+		var is_dog: bool = bool(pet["is_dog"])
+		var phase: float = float(pet["phase"])
+		var st: int = int(pet["state"])
+
+		var rt: float = float(pet["react_timer"])
+		if rt > 0.0:
+			rt -= delta
+			pet["react_timer"] = rt
+			if rt <= 0.0 and lbl != null:
+				lbl.visible = false
+
+		var pet_xz := Vector2(pn.position.x, pn.position.z)
+		var to_player := p_xz - pet_xz
+		var dist_player := to_player.length()
+
+		if st == PetState.HAPPY:
+			var ht: float = float(pet["happy_timer"]) - delta
 			pet["happy_timer"] = ht
-			tail.rotation.z = sin(_time_acc * 22.0) * 0.55
-			pn.position.y = float(pet["base_y"]) + absf(sin(_time_acc * 10.0)) * 0.22
-		else:
-			tail.rotation.z = sin(_time_acc * 4.5) * 0.18
+			pn.position.y = float(pet["base_y"]) + absf(sin(_time_acc * 11.0 + phase)) * 0.22
+			if body_root != null:
+				body_root.position.y = lerpf(body_root.position.y, 0.0, minf(1.0, 10.0 * delta))
+			if tail != null:
+				tail.rotation.z = sin(_time_acc * 22.0 + phase) * 0.58
+			if head_piv != null:
+				head_piv.rotation = head_piv.rotation.lerp(Vector3(deg_to_rad(10.0), 0.0, 0.0), minf(1.0, 8.0 * delta))
+			if ht <= 0.0:
+				pet["state"] = PetState.APPROACH_PLAYER if dist_player < 7.0 else PetState.WANDER
+				pet["state_timer"] = 4.0
+			continue
+
+		# Oyuncu 7m yakına gelince merakla yaklaşma durumuna geç
+		if dist_player < 7.0 and st != PetState.APPROACH_PLAYER:
+			pet["state"] = PetState.APPROACH_PLAYER
+			st = PetState.APPROACH_PLAYER
+			if lbl != null and float(pet["react_timer"]) <= 0.0:
+				lbl.text = "Hav! 🐾" if is_dog else "Miyav~ 🐾"
+				lbl.visible = true
+				pet["react_timer"] = 2.4
+
+		if st == PetState.APPROACH_PLAYER:
 			pn.position.y = float(pet["base_y"])
+			if dist_player > 9.5:
+				pet["state"] = PetState.WANDER
+				pet["target"] = _pick_pet_wander_target(pet["home"])
+				pet["state_timer"] = 5.0
+				continue
+			if dist_player > 0.1:
+				var look_yaw := atan2(-to_player.x, -to_player.y)
+				pn.rotation.y = lerp_angle(pn.rotation.y, look_yaw, minf(1.0, 7.0 * delta))
+			if dist_player > 1.75:
+				var step := to_player.normalized() * (float(pet["speed"]) * 1.15) * delta
+				var next_xz := pet_xz + step
+				if not _is_pet_spot_blocked(next_xz):
+					pn.position.x = next_xz.x
+					pn.position.z = next_xz.y
+					if body_root != null:
+						body_root.position.y = absf(sin(_time_acc * 9.5 + phase)) * 0.03
+			else:
+				if body_root != null:
+					body_root.position.y = lerpf(body_root.position.y, -0.04, minf(1.0, 6.0 * delta))
+			if tail != null:
+				tail.rotation.z = sin(_time_acc * 13.0 + phase) * 0.42
+			if head_piv != null:
+				head_piv.rotation = head_piv.rotation.lerp(Vector3(deg_to_rad(14.0), 0.0, sin(_time_acc * 3.0 + phase) * 0.12), minf(1.0, 7.0 * delta))
+		elif st == PetState.SIT_GROOM:
+			pn.position.y = float(pet["base_y"])
+			if body_root != null:
+				body_root.position.y = lerpf(body_root.position.y, -0.07, minf(1.0, 6.0 * delta))
+			if tail != null:
+				tail.rotation.z = sin(_time_acc * 3.2 + phase) * 0.16
+			if head_piv != null:
+				if is_dog:
+					# Köpek oturup merakla etrafa bakar
+					head_piv.rotation = head_piv.rotation.lerp(Vector3(0.0, sin(_time_acc * 1.4 + phase) * 0.45, 0.0), minf(1.0, 5.0 * delta))
+				else:
+					# Kedi başını eğip patisini / kendini temizler
+					var lick := sin(_time_acc * 6.0 + phase) * 0.24
+					head_piv.rotation = head_piv.rotation.lerp(Vector3(deg_to_rad(-28.0) + lick, 0.35, 0.28), minf(1.0, 6.0 * delta))
+			var st_t: float = float(pet["state_timer"]) - delta
+			pet["state_timer"] = st_t
+			if st_t <= 0.0:
+				pet["state"] = PetState.WANDER
+				pet["target"] = _pick_pet_wander_target(pet["home"])
+				pet["state_timer"] = 4.5 + float(_next_rand() % 40) * 0.1
+		else:
+			# WANDER: kuru alanlarda serbest dolaşım
+			pn.position.y = float(pet["base_y"])
+			var tgt: Vector2 = pet["target"]
+			var diff := tgt - pet_xz
+			var d_tgt := diff.length()
+			var st_t: float = float(pet["state_timer"]) - delta
+			pet["state_timer"] = st_t
+			if d_tgt < 0.45 or st_t <= 0.0:
+				pet["state"] = PetState.SIT_GROOM
+				pet["state_timer"] = 3.5 + float(_next_rand() % 35) * 0.1
+			else:
+				var move_dir := diff / d_tgt
+				var next_xz := pet_xz + move_dir * float(pet["speed"]) * delta
+				if _is_pet_spot_blocked(next_xz):
+					pet["target"] = _pick_pet_wander_target(pet["home"])
+				else:
+					pn.position.x = next_xz.x
+					pn.position.z = next_xz.y
+					pn.rotation.y = lerp_angle(pn.rotation.y, atan2(-move_dir.x, -move_dir.y), minf(1.0, 6.0 * delta))
+					if body_root != null:
+						body_root.position.y = absf(sin(_time_acc * 8.0 + phase)) * 0.025
+			if tail != null:
+				tail.rotation.z = sin(_time_acc * 5.0 + phase) * 0.20
+			if head_piv != null:
+				head_piv.rotation = head_piv.rotation.lerp(Vector3.ZERO, minf(1.0, 6.0 * delta))
 
 	for b in _birds:
 		var ang: float = float(b["angle"]) + float(b["speed"]) * delta

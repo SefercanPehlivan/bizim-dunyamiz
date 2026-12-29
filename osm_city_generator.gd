@@ -48,7 +48,9 @@ var _meters_per_deg_lon: float = 85500.0
 var _bounds_min: Vector2 = Vector2(-400.0, -480.0)
 var _bounds_max: Vector2 = Vector2(400.0, 480.0)
 
-var _wall_tex: ImageTexture
+var _wall_tex_modern: ImageTexture
+var _wall_tex_plaster: ImageTexture
+var _wall_tex_brick: ImageTexture
 var _wall_emission_tex: ImageTexture
 var _roof_tex: ImageTexture
 var _main_road_tex: ImageTexture
@@ -57,8 +59,8 @@ var _sidewalk_tex: ImageTexture
 var _water_tex: ImageTexture
 var _ground_tex: ImageTexture
 
-var _wall_mat: StandardMaterial3D
-var _water_mat: StandardMaterial3D
+var _wall_mats: Array[StandardMaterial3D] = []
+var _water_shader_mat: ShaderMaterial = null
 var _lamp_glow_mat: StandardMaterial3D
 var _moving_glow_mats: Array[StandardMaterial3D] = []
 var _trees_multimesh: MultiMeshInstance3D
@@ -110,10 +112,6 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if _water_mat != null:
-		_water_mat.uv1_offset.y = fmod(_water_mat.uv1_offset.y + delta * 0.12, 10.0)
-		_water_mat.uv1_offset.x = fmod(_water_mat.uv1_offset.x + delta * 0.025, 10.0)
-
 	if _movers.is_empty():
 		return
 	_mover_time += delta
@@ -174,14 +172,17 @@ func set_time_lighting(level: float) -> void:
 	# level: 0.0 = Gündüz, 1.0 = Gün Batımı, 1.6 = Gece
 	_golden_hour_enabled = level >= 0.5
 	var lit := level >= 0.5
-	if _wall_mat != null:
-		_wall_mat.emission_enabled = lit
-		_wall_mat.emission_energy_multiplier = 2.1 if level > 1.2 else (1.45 if lit else 0.0)
+	for wm in _wall_mats:
+		if wm != null:
+			wm.emission_enabled = lit
+			wm.emission_energy_multiplier = 2.0 if level > 1.2 else (1.35 if lit else 0.0)
+	if _water_shader_mat != null:
+		_water_shader_mat.set_shader_parameter("time_level", level)
 	if _lamp_glow_mat != null:
 		_lamp_glow_mat.emission_energy_multiplier = 5.4 if level > 1.2 else (4.2 if lit else 1.3)
 	for gmat in _moving_glow_mats:
 		if gmat != null:
-			gmat.emission_energy_multiplier = 4.2 if level > 1.2 else (3.0 if lit else 1.25)
+			gmat.emission_energy_multiplier = 3.8 if level > 1.2 else (2.6 if lit else 0.35)
 
 
 func is_position_in_water(pos_xz: Vector2) -> bool:
@@ -410,8 +411,8 @@ func _clear_previous_meshes() -> void:
 	_cafe_cream_mat = null
 	_cafe_glow_mat = null
 	_landmark_post_mat = null
-	_wall_mat = null
-	_water_mat = null
+	_wall_mats.clear()
+	_water_shader_mat = null
 	_lamp_glow_mat = null
 	_moving_glow_mats.clear()
 	_movers.clear()
@@ -435,8 +436,16 @@ func _build_city_from_data(data: Dictionary) -> void:
 		push_warning("[OSM] İndirilen veride hiç öğe bulunamadı.")
 		return
 
-	var walls_st := SurfaceTool.new()
-	walls_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var walls_modern_st := SurfaceTool.new()
+	walls_modern_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var walls_plaster_st := SurfaceTool.new()
+	walls_plaster_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var walls_brick_st := SurfaceTool.new()
+	walls_brick_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var wall_sts: Array[SurfaceTool] = [walls_modern_st, walls_plaster_st, walls_brick_st]
 
 	var roofs_st := SurfaceTool.new()
 	roofs_st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -535,7 +544,7 @@ func _build_city_from_data(data: Dictionary) -> void:
 		var is_bridge := tags.has("bridge") and str(tags.get("bridge", "no")) != "no"
 
 		if tags.has("building"):
-			var cleaned_poly := _add_building(walls_st, roofs_st, shopfronts_st, pts, tags, el_id)
+			var cleaned_poly := _add_building(wall_sts, roofs_st, shopfronts_st, pts, tags, el_id)
 			if cleaned_poly.size() >= 3:
 				building_count += 1
 				building_polys_all.append(cleaned_poly)
@@ -669,16 +678,22 @@ func _build_city_from_data(data: Dictionary) -> void:
 		_commit_layer("Parklar", parks_st, park_mat, false)
 
 	if building_count > 0:
-		var wall_mat := _make_standard_material(_wall_tex, 0.88, 0.0, true, 0.12)
-		wall_mat.emission_texture = _wall_emission_tex
-		wall_mat.emission = Color(1.0, 0.78, 0.42)
-		wall_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
-		wall_mat.emission_enabled = _golden_hour_enabled
-		wall_mat.emission_energy_multiplier = 1.45 if _golden_hour_enabled else 0.0
-		_wall_mat = wall_mat
-		var wall_mesh_inst := _commit_layer("BinalarDuvar", walls_st, wall_mat, true)
-		if generate_building_collision and wall_mesh_inst != null:
-			wall_mesh_inst.create_trimesh_collision()
+		var style_specs := [
+			{"name": "BinalarModern", "st": walls_modern_st, "tex": _wall_tex_modern, "rough": 0.42, "metal": 0.22, "spec": 0.42},
+			{"name": "BinalarSiva", "st": walls_plaster_st, "tex": _wall_tex_plaster, "rough": 0.88, "metal": 0.0, "spec": 0.12},
+			{"name": "BinalarTugla", "st": walls_brick_st, "tex": _wall_tex_brick, "rough": 0.92, "metal": 0.0, "spec": 0.10},
+		]
+		for sp in style_specs:
+			var wmat := _make_standard_material(sp["tex"], float(sp["rough"]), float(sp["metal"]), true, float(sp["spec"]))
+			wmat.emission_texture = _wall_emission_tex
+			wmat.emission = Color(1.0, 0.78, 0.42)
+			wmat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+			wmat.emission_enabled = _golden_hour_enabled
+			wmat.emission_energy_multiplier = 1.35 if _golden_hour_enabled else 0.0
+			_wall_mats.append(wmat)
+			var wall_mesh_inst := _commit_layer(str(sp["name"]), sp["st"], wmat, true)
+			if generate_building_collision and wall_mesh_inst != null:
+				wall_mesh_inst.create_trimesh_collision()
 
 		var roof_mat := _make_standard_material(_roof_tex, 0.90, 0.0, true, 0.08)
 		_commit_layer("BinalarCati", roofs_st, roof_mat, true)
@@ -708,10 +723,8 @@ func _build_city_from_data(data: Dictionary) -> void:
 		_commit_layer("TramvayRaylari", tram_rails_st, rail_mat, false)
 
 	if water_count > 0:
-		var water_mat := _make_standard_material(_water_tex, 0.16, 0.08, true, 0.72)
-		water_mat.albedo_color = Color(1.0, 1.0, 1.0)
-		_water_mat = water_mat
-		_commit_layer("SuKanallari", water_st, water_mat, false)
+		_water_shader_mat = _create_water_shader_material()
+		_commit_layer("SuKanallari", water_st, _water_shader_mat, false)
 
 	# Porsuk etiketi konumu (harita sınırları içindeki Porsuk orta noktası)
 	var porsuk_label_pos := Vector2.ZERO
@@ -889,15 +902,24 @@ func _clean_polygon(raw_pts: PackedVector2Array) -> PackedVector2Array:
 	return poly
 
 
-func _add_building(walls_st: SurfaceTool, roofs_st: SurfaceTool, shopfronts_st: SurfaceTool, raw_pts: PackedVector2Array, tags: Dictionary, way_id: int) -> PackedVector2Array:
+func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfronts_st: SurfaceTool, raw_pts: PackedVector2Array, tags: Dictionary, way_id: int) -> PackedVector2Array:
 	var poly := _clean_polygon(raw_pts)
 	if poly.size() < 3:
 		return PackedVector2Array()
 
 	var h_id := _hash_way_id(way_id)
 	var height := _get_building_height(tags, way_id)
-	var is_modern_style := (h_id % 6 == 3) or height >= 16.0
+	var style_idx := 0
+	if height >= 16.0 or (h_id % 6 == 3):
+		style_idx = 0 # 0: Modern cam/beton ofis-AVM
+	elif h_id % 2 == 0:
+		style_idx = 1 # 1: Sıcak sıvalı balkonlu apartman
+	else:
+		style_idx = 2 # 2: Tuğla / dükkanlı Eskişehir cephesi
+	var walls_st: SurfaceTool = wall_sts[style_idx]
+	var is_modern_style := (style_idx == 0)
 	var wall_color := _get_building_wall_tint(way_id)
+	var wall_bottom_color := Color(wall_color.r * 0.75, wall_color.g * 0.75, wall_color.b * 0.75, 1.0)
 	var roof_color := Color(0.38, 0.40, 0.43) if is_modern_style else _get_building_roof_tint(way_id)
 	var trim_color := roof_color.darkened(0.18)
 
@@ -939,8 +961,9 @@ func _add_building(walls_st: SurfaceTool, roofs_st: SurfaceTool, shopfronts_st: 
 		var uv_t0 := Vector2(0.0, 0.0)
 		var uv_t1 := Vector2(u_end, 0.0)
 
-		_add_triangle_uv(walls_st, b0, b1, t1, uv_b0, uv_b1, uv_t1, wall_color)
-		_add_triangle_uv(walls_st, b0, t1, t0, uv_b0, uv_t1, uv_t0, wall_color)
+		# Zeminle buluşan alt kenarda %25 fake ambient occlusion koyulaşması
+		_add_triangle_uv_vc(walls_st, b0, b1, t1, uv_b0, uv_b1, uv_t1, wall_bottom_color, wall_bottom_color, wall_color)
+		_add_triangle_uv_vc(walls_st, b0, t1, t0, uv_b0, uv_t1, uv_t0, wall_bottom_color, wall_color, wall_color)
 
 		# Zemin kat dükkan vitrini + renkli tente çıkıntısı (yeterince uzun cephelerde)
 		if has_shopfront and i < 2 and edge_len >= 5.5 and edge_len <= 32.0:
@@ -1212,6 +1235,23 @@ func _add_triangle_uv(
 	st.set_uv(uv1)
 	st.add_vertex(v1)
 	st.set_color(color)
+	st.set_uv(uv2)
+	st.add_vertex(v2)
+
+
+func _add_triangle_uv_vc(
+	st: SurfaceTool,
+	v0: Vector3, v1: Vector3, v2: Vector3,
+	uv0: Vector2, uv1: Vector2, uv2: Vector2,
+	c0: Color, c1: Color, c2: Color
+) -> void:
+	st.set_color(c0)
+	st.set_uv(uv0)
+	st.add_vertex(v0)
+	st.set_color(c1)
+	st.set_uv(uv1)
+	st.add_vertex(v1)
+	st.set_color(c2)
 	st.set_uv(uv2)
 	st.add_vertex(v2)
 
@@ -2122,8 +2162,12 @@ func _create_bench_node(parent: Node3D, bench_name: String, pos_xz: Vector2, yaw
 # --- Hafif Prosedürel Dokular (256x256, mipmap açık, dış dosya gerektirmez) ---
 
 func _ensure_procedural_textures() -> void:
-	if _wall_tex == null:
-		_wall_tex = _create_building_wall_texture()
+	if _wall_tex_modern == null:
+		_wall_tex_modern = _create_building_wall_modern_texture()
+	if _wall_tex_plaster == null:
+		_wall_tex_plaster = _create_building_wall_plaster_texture()
+	if _wall_tex_brick == null:
+		_wall_tex_brick = _create_building_wall_brick_texture()
 	if _wall_emission_tex == null:
 		_wall_emission_tex = _create_building_emission_texture()
 	if _roof_tex == null:
@@ -2138,6 +2182,194 @@ func _ensure_procedural_textures() -> void:
 		_water_tex = _create_water_texture()
 	if _ground_tex == null:
 		_ground_tex = _create_ground_texture()
+
+
+func _create_water_shader_material() -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode cull_back, depth_draw_opaque;
+
+uniform float time_level = 0.0;
+
+varying vec3 v_world_pos;
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	vec2 p = v_world_pos.xz;
+	float t = TIME;
+
+	// İki katmanlı hafif hareketli akış dalga normali (hint_screen_texture / hint_depth_texture yok - WebGL2 dostu)
+	float w1 = sin(p.x * 0.55 + p.y * 0.32 + t * 1.15) * 0.5 + cos(p.x * 0.24 - p.y * 0.62 + t * 0.85) * 0.5;
+	float w2 = sin(p.x * 1.45 - p.y * 1.10 - t * 1.75) * 0.5 + cos(p.x * 1.15 + p.y * 1.65 + t * 1.35) * 0.5;
+
+	float dx = (cos(p.x * 0.55 + p.y * 0.32 + t * 1.15) * 0.55 - sin(p.x * 0.24 - p.y * 0.62 + t * 0.85) * 0.24) * 0.075
+			 + (cos(p.x * 1.45 - p.y * 1.10 - t * 1.75) * 1.45 - sin(p.x * 1.15 + p.y * 1.65 + t * 1.35) * 1.15) * 0.025;
+	float dz = (cos(p.x * 0.55 + p.y * 0.32 + t * 1.15) * 0.32 + sin(p.x * 0.24 - p.y * 0.62 + t * 0.85) * 0.62) * 0.075
+			 + (-cos(p.x * 1.45 - p.y * 1.10 - t * 1.75) * 1.10 - sin(p.x * 1.15 + p.y * 1.65 + t * 1.35) * 1.65) * 0.025;
+
+	vec3 world_n = normalize(vec3(-dx, 1.0, -dz));
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+
+	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+
+	// Gerçekçi koyu zümrüt-mavi derinlik + gün saatine göre gökyüzü yansıması
+	vec3 deep_col = vec3(0.035, 0.145, 0.195);
+	vec3 shallow_col = vec3(0.075, 0.255, 0.305);
+	vec3 base_water = mix(deep_col, shallow_col, clamp(0.5 + (w1 + w2 * 0.5) * 0.28, 0.0, 1.0));
+
+	vec3 sky_day = vec3(0.52, 0.68, 0.82);
+	vec3 sky_sunset = vec3(0.88, 0.52, 0.30);
+	vec3 sky_night = vec3(0.08, 0.13, 0.24);
+	float sunset_k = clamp(time_level, 0.0, 1.0) * (1.0 - clamp((time_level - 1.0) * 1.6, 0.0, 1.0));
+	float night_k = clamp((time_level - 1.0) * 1.6, 0.0, 1.0);
+	vec3 sky_refl = mix(mix(sky_day, sky_sunset, sunset_k), sky_night, night_k);
+
+	// Hafif güneş pırıltısı
+	vec3 sun_dir = normalize(vec3(0.45, 0.55, 0.68));
+	vec3 view_w = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	vec3 half_v = normalize(sun_dir + view_w);
+	float spec = pow(max(dot(world_n, half_v), 0.0), 48.0) * (1.0 - night_k * 0.75);
+	vec3 glint_col = mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.68, 0.36), sunset_k);
+
+	ALBEDO = mix(base_water, sky_refl, fresnel * 0.62) + glint_col * spec * 0.42;
+	ROUGHNESS = 0.12 + abs(w2) * 0.06;
+	METALLIC = 0.08;
+	SPECULAR = 0.68;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("time_level", 1.0 if _golden_hour_enabled else 0.0)
+	return mat
+
+
+func _create_building_wall_modern_texture() -> ImageTexture:
+	# Stil 0: Modern cam/beton ofis & AVM cephesi (geniş koyu cam bantlar + antrasit beton)
+	var size := 256
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.84, 0.86, 0.88))
+
+	for floor_idx in range(2):
+		var fy := floor_idx * 128
+		# Beton kat kirişi
+		img.fill_rect(Rect2i(0, fy, size, 18), Color(0.76, 0.78, 0.80))
+		img.fill_rect(Rect2i(0, fy + 18, size, 3), Color(0.56, 0.58, 0.62))
+		img.fill_rect(Rect2i(0, fy + 112, size, 16), Color(0.72, 0.74, 0.78))
+		# Geniş modern cam bant (2x4 pencere emisyon maskesiyle hizalı)
+		for col in range(4):
+			var wx := col * 64 + 8
+			var wy := fy + 24
+			var ww := 48
+			var wh := 78
+			img.fill_rect(Rect2i(wx - 2, wy - 2, ww + 4, wh + 4), Color(0.28, 0.32, 0.36))
+			var g_col := Color(0.18, 0.28, 0.36) if ((floor_idx + col) % 2 == 0) else Color(0.15, 0.24, 0.32)
+			img.fill_rect(Rect2i(wx, wy, ww, wh), g_col)
+			# Gökyüzü yansıma şeridi
+			img.fill_rect(Rect2i(wx + 2, wy + 2, ww - 4, 22), g_col.lightened(0.18))
+			img.fill_rect(Rect2i(wx + int(ww * 0.5) - 1, wy, 2, wh), Color(0.32, 0.36, 0.40))
+
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _create_building_wall_plaster_texture() -> ImageTexture:
+	# Stil 1: Sıcak sıvalı, balkonlu Eskişehir apartmanı
+	var size := 256
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.95, 0.94, 0.92))
+
+	var rng := 4219
+	for _i in range(850):
+		rng = _next_rng(rng)
+		var rx := rng % (size - 3)
+		rng = _next_rng(rng)
+		var ry := rng % (size - 3)
+		rng = _next_rng(rng)
+		var delta := ((rng % 11) - 5) * 0.010
+		var v := clampf(0.94 + delta, 0.84, 1.0)
+		img.fill_rect(Rect2i(rx, ry, 3, 2), Color(v, v - 0.004, v - 0.010))
+
+	for floor_idx in range(2):
+		var fy := floor_idx * 128
+		img.fill_rect(Rect2i(0, fy, size, 4), Color(0.99, 0.98, 0.96))
+		img.fill_rect(Rect2i(0, fy + 4, size, 3), Color(0.76, 0.74, 0.72))
+
+		for col in range(4):
+			var wx := col * 64 + 14
+			var wy := fy + 26
+			var ww := 36
+			var wh := 68
+			img.fill_rect(Rect2i(wx - 2, wy - 2, ww + 4, wh + 4), Color(0.72, 0.70, 0.68))
+			img.fill_rect(Rect2i(wx, wy, ww, wh), Color(0.88, 0.87, 0.86))
+			var glass_base := Color(0.22, 0.27, 0.33)
+			img.fill_rect(Rect2i(wx + 3, wy + 3, ww - 6, wh - 6), glass_base)
+			img.fill_rect(Rect2i(wx + 3, wy + 3, ww - 6, 16), glass_base.lightened(0.15))
+			img.fill_rect(Rect2i(wx + int(ww * 0.5) - 1, wy + 2, 2, wh - 4), Color(0.84, 0.83, 0.82))
+			img.fill_rect(Rect2i(wx + 2, wy + 22, ww - 4, 2), Color(0.84, 0.83, 0.82))
+			# Balkon korkuluğu (her iki sütunda bir)
+			if col == 1 or col == 3:
+				img.fill_rect(Rect2i(wx - 6, wy + wh - 10, ww + 12, 16), Color(0.68, 0.67, 0.65))
+				img.fill_rect(Rect2i(wx - 6, wy + wh - 12, ww + 12, 3), Color(0.32, 0.34, 0.36))
+				for bx in range(wx - 4, wx + ww + 4, 6):
+					img.fill_rect(Rect2i(bx, wy + wh - 10, 2, 14), Color(0.36, 0.38, 0.40))
+			else:
+				img.fill_rect(Rect2i(wx - 3, wy + wh + 1, ww + 6, 4), Color(0.92, 0.91, 0.90))
+				img.fill_rect(Rect2i(wx - 3, wy + wh + 5, ww + 6, 2), Color(0.68, 0.67, 0.65))
+
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+func _create_building_wall_brick_texture() -> ImageTexture:
+	# Stil 2: Tuğla / dükkanlı geleneksel Eskişehir cephesi
+	var size := 256
+	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
+	img.fill(Color(0.90, 0.86, 0.82))
+
+	# Belirgin tuğla sıraları ve derz çizgileri
+	for by in range(0, size, 12):
+		img.fill_rect(Rect2i(0, by, size, 2), Color(0.76, 0.73, 0.70))
+		var bx_off := ((by / 12) % 2) * 14
+		for bx in range(bx_off, size, 28):
+			img.fill_rect(Rect2i(bx, by, 2, 12), Color(0.78, 0.75, 0.72))
+
+	var rng := 8191
+	for _i in range(600):
+		rng = _next_rng(rng)
+		var rx := rng % (size - 4)
+		rng = _next_rng(rng)
+		var ry := rng % (size - 4)
+		rng = _next_rng(rng)
+		var delta := ((rng % 13) - 6) * 0.012
+		var v := clampf(0.88 + delta, 0.74, 0.98)
+		img.fill_rect(Rect2i(rx, ry, 4, 3), Color(v, v - 0.03, v - 0.05))
+
+	for floor_idx in range(2):
+		var fy := floor_idx * 128
+		img.fill_rect(Rect2i(0, fy, size, 5), Color(0.72, 0.68, 0.64))
+		img.fill_rect(Rect2i(0, fy + 114, size, 14), Color(0.80, 0.77, 0.73))
+
+		for col in range(4):
+			var wx := col * 64 + 14
+			var wy := fy + 26
+			var ww := 36
+			var wh := 68
+			# Taş söve çerçevesi
+			img.fill_rect(Rect2i(wx - 4, wy - 4, ww + 8, wh + 8), Color(0.84, 0.82, 0.78))
+			img.fill_rect(Rect2i(wx - 1, wy - 1, ww + 2, wh + 2), Color(0.56, 0.54, 0.52))
+			var glass_base := Color(0.20, 0.24, 0.29)
+			img.fill_rect(Rect2i(wx + 3, wy + 3, ww - 6, wh - 6), glass_base)
+			img.fill_rect(Rect2i(wx + 3, wy + 3, ww - 6, 14), glass_base.lightened(0.14))
+			img.fill_rect(Rect2i(wx + int(ww * 0.5) - 1, wy + 2, 2, wh - 4), Color(0.72, 0.66, 0.60))
+			img.fill_rect(Rect2i(wx + 2, wy + 24, ww - 4, 2), Color(0.72, 0.66, 0.60))
+			img.fill_rect(Rect2i(wx - 4, wy + wh + 2, ww + 8, 5), Color(0.88, 0.85, 0.80))
+
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 
 func _next_rng(state: int) -> int:
@@ -2263,39 +2495,46 @@ func _create_building_roof_texture() -> ImageTexture:
 
 
 func _create_road_texture(is_main_road: bool) -> ImageTexture:
-	# Nötr koyu asfalt grisi (R == G == B) + ana ve ara yollarda kesikli beyaz orta şerit çizgisi
+	# Nötr koyu asfalt + belirgin bordür/kaldırım birleşim hattı + ince agrega greni
 	var size := 256
 	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
-	var base_g := 0.29 if is_main_road else 0.33
+	var base_g := 0.25 if is_main_road else 0.29
 	img.fill(Color(base_g, base_g, base_g))
 
-	# Yol kenarı hafif koyulaşması
-	var edge_g := base_g - 0.05
-	img.fill_rect(Rect2i(0, 0, 8, size), Color(edge_g, edge_g, edge_g))
-	img.fill_rect(Rect2i(size - 8, 0, 8, size), Color(edge_g, edge_g, edge_g))
+	# Kaldırım-asfalt birleşiminde belirgin bordür + oluk gölgesi
+	var curb_light := Color(0.58, 0.57, 0.55)
+	var gutter_dark := Color(base_g - 0.08, base_g - 0.08, base_g - 0.08)
+	img.fill_rect(Rect2i(0, 0, 5, size), curb_light)
+	img.fill_rect(Rect2i(5, 0, 6, size), gutter_dark)
+	img.fill_rect(Rect2i(size - 5, 0, 5, size), curb_light)
+	img.fill_rect(Rect2i(size - 11, 0, 6, size), gutter_dark)
+
+	# Tekerlek izi (hafif koyulaşma)
+	var track_g := base_g - 0.025
+	img.fill_rect(Rect2i(56, 0, 26, size), Color(track_g, track_g, track_g))
+	img.fill_rect(Rect2i(174, 0, 26, size), Color(track_g, track_g, track_g))
 
 	var rng := 9187 if is_main_road else 5113
-	for _i in range(900):
+	for _i in range(1400):
 		rng = _next_rng(rng)
-		var rx := rng % (size - 3)
+		var rx := 11 + (rng % (size - 24))
 		rng = _next_rng(rng)
-		var ry := rng % (size - 3)
+		var ry := rng % (size - 2)
 		rng = _next_rng(rng)
-		var delta := ((rng % 11) - 5) * 0.008
-		var g := clampf(base_g + delta, 0.18, 0.44)
-		img.fill_rect(Rect2i(rx, ry, 3, 2), Color(g, g, g))
+		var delta := ((rng % 15) - 7) * 0.0085
+		var g := clampf(base_g + delta, 0.14, 0.42)
+		img.fill_rect(Rect2i(rx, ry, 2, 2), Color(g, g, g))
 
-	# Kesikli beyaz orta şerit çizgileri (ana ve ara yollarda)
+	# Kesikli beyaz orta şerit çizgileri
 	if is_main_road:
-		var line_col := Color(0.92, 0.92, 0.90)
+		var line_col := Color(0.92, 0.91, 0.88)
 		img.fill_rect(Rect2i(125, 16, 6, 84), line_col)
 		img.fill_rect(Rect2i(125, 144, 6, 84), line_col)
-		# İnce kenar çizgisi
-		var side_col := Color(0.70, 0.70, 0.69)
-		img.fill_rect(Rect2i(14, 0, 2, size), side_col)
-		img.fill_rect(Rect2i(size - 16, 0, 2, size), side_col)
+		var side_col := Color(0.74, 0.74, 0.72)
+		img.fill_rect(Rect2i(15, 0, 2, size), side_col)
+		img.fill_rect(Rect2i(size - 17, 0, 2, size), side_col)
 	else:
-		var minor_line := Color(0.82, 0.82, 0.80)
+		var minor_line := Color(0.80, 0.80, 0.78)
 		img.fill_rect(Rect2i(126, 24, 4, 68), minor_line)
 		img.fill_rect(Rect2i(126, 152, 4, 68), minor_line)
 
@@ -2304,10 +2543,10 @@ func _create_road_texture(is_main_road: bool) -> ImageTexture:
 
 
 func _create_sidewalk_texture() -> ImageTexture:
-	# Parke taşı / karo desenli kaldırım ve meydan dokusu
+	# Daha belirgin kontrastlı parke taşı / bordürlü kaldırım dokusu
 	var size := 256
 	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
-	img.fill(Color(0.46, 0.45, 0.43))
+	img.fill(Color(0.38, 0.37, 0.35))
 
 	var tile_h := 16
 	var tile_w := 32
@@ -2317,11 +2556,16 @@ func _create_sidewalk_texture() -> ImageTexture:
 			var px := x + x_off
 			if px < 0 or px + tile_w > size:
 				continue
-			var shade := (((px >> 4) * 7 + (row >> 4) * 13) % 7 - 3) * 0.014
+			var shade := (((px >> 4) * 7 + (row >> 4) * 13) % 9 - 4) * 0.016
 			img.fill_rect(
 				Rect2i(px + 1, row + 1, tile_w - 2, tile_h - 2),
-				Color(0.62 + shade, 0.60 + shade, 0.57 + shade)
+				Color(0.66 + shade, 0.64 + shade, 0.60 + shade)
 			)
+	# Kaldırım kenar bordür çizgisi
+	img.fill_rect(Rect2i(0, 0, 6, size), Color(0.76, 0.74, 0.70))
+	img.fill_rect(Rect2i(6, 0, 2, size), Color(0.32, 0.31, 0.30))
+	img.fill_rect(Rect2i(size - 6, 0, 6, size), Color(0.76, 0.74, 0.70))
+	img.fill_rect(Rect2i(size - 8, 0, 2, size), Color(0.32, 0.31, 0.30))
 
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
@@ -2354,27 +2598,30 @@ func _create_ground_texture() -> ImageTexture:
 	var noise := FastNoiseLite.new()
 	noise.seed = 6421
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.035
+	noise.frequency = 0.045
 	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 3
-	noise.fractal_gain = 0.45
+	noise.fractal_octaves = 4
+	noise.fractal_gain = 0.48
 
 	var raw_noise := noise.get_seamless_image(size, size, false, false)
 	var img := Image.create_empty(size, size, false, Image.FORMAT_RGB8)
 
-	var grass_dark := Color(0.24, 0.30, 0.20)
-	var grass_mid := Color(0.29, 0.35, 0.23)
-	var earth_soft := Color(0.32, 0.30, 0.23)
+	var grass_dark := Color(0.21, 0.28, 0.17)
+	var grass_mid := Color(0.28, 0.36, 0.21)
+	var earth_soft := Color(0.34, 0.31, 0.23)
 
+	var rng := 3191
 	for y in range(size):
 		for x in range(size):
 			var n := raw_noise.get_pixel(x, y).r
 			var c: Color
-			if n < 0.55:
-				c = grass_dark.lerp(grass_mid, n / 0.55)
+			if n < 0.58:
+				c = grass_dark.lerp(grass_mid, n / 0.58)
 			else:
-				c = grass_mid.lerp(earth_soft, (n - 0.55) / 0.45)
-			img.set_pixel(x, y, c)
+				c = grass_mid.lerp(earth_soft, (n - 0.58) / 0.42)
+			rng = _next_rng(rng)
+			var grain := ((rng % 9) - 4) * 0.0055
+			img.set_pixel(x, y, Color(clampf(c.r + grain, 0.0, 1.0), clampf(c.g + grain, 0.0, 1.0), clampf(c.b + grain, 0.0, 1.0)))
 
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
@@ -2464,27 +2711,37 @@ func _spawn_porsuk_bridges() -> int:
 	if _bridge_segments.is_empty():
 		return 0
 
+	# Gerçekçi mat metalik turkuaz / arduvaz mavi / antrasit çelik köprü paleti (havada neon çubuk yok)
 	var bridge_palette: Array[Color] = [
-		Color(0.14, 0.74, 0.76), # Turkuaz
-		Color(0.22, 0.54, 0.90), # Mavi
-		Color(0.62, 0.44, 0.84), # Lila
+		Color(0.11, 0.42, 0.44), # Mat metalik turkuaz
+		Color(0.18, 0.30, 0.42), # Arduvaz mavi çelik
+		Color(0.22, 0.24, 0.27), # Mat antrasit çelik
 	]
 
 	var accent_mats: Array[StandardMaterial3D] = []
 	for col in bridge_palette:
 		var am := StandardMaterial3D.new()
 		am.albedo_color = col
-		am.roughness = 0.42
-		am.metallic = 0.35
-		am.emission_enabled = true
-		am.emission = col
-		am.emission_energy_multiplier = 1.8 if _golden_hour_enabled else 0.15
-		_moving_glow_mats.append(am)
+		am.roughness = 0.56
+		am.metallic = 0.52
 		accent_mats.append(am)
 
-	var trim_mat := StandardMaterial3D.new()
-	trim_mat.albedo_color = Color(0.95, 0.95, 0.96)
-	trim_mat.roughness = 0.55
+	var pier_mat := StandardMaterial3D.new()
+	pier_mat.albedo_color = Color(0.50, 0.49, 0.46)
+	pier_mat.roughness = 0.90
+	pier_mat.metallic = 0.0
+
+	var handrail_mat := StandardMaterial3D.new()
+	handrail_mat.albedo_color = Color(0.76, 0.77, 0.78)
+	handrail_mat.roughness = 0.48
+	handrail_mat.metallic = 0.45
+
+	var warm_strip_mat := StandardMaterial3D.new()
+	warm_strip_mat.albedo_color = Color(0.95, 0.88, 0.72)
+	warm_strip_mat.emission_enabled = true
+	warm_strip_mat.emission = Color(1.0, 0.80, 0.44)
+	warm_strip_mat.emission_energy_multiplier = 2.4 if _golden_hour_enabled else 0.0
+	_moving_glow_mats.append(warm_strip_mat)
 
 	var batches: Dictionary = {}
 	var group_centers: Array[Vector2] = []
@@ -2518,17 +2775,34 @@ func _spawn_porsuk_bridges() -> int:
 		var base_xf := Transform3D(Basis(Vector3.UP, yaw), Vector3(mid.x, 0.08, mid.y))
 
 		var arch_span := minf(seg_len, 22.0)
+		var half_span := arch_span * 0.5
 		var arch_h := 1.45
 		var seg_w := arch_span * 0.34
-		var rib_size := Vector3(seg_w, 0.18, 0.18)
+		var rib_size := Vector3(seg_w, 0.16, 0.18)
 
 		for side: float in [-1.0, 1.0]:
 			var z_off := half_w * side
-			_batch_box(batches, accent_mat, Vector3(arch_span, 0.95, 0.16), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.48, z_off)))
-			_batch_box(batches, trim_mat, Vector3(arch_span + 0.1, 0.10, 0.22), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.98, z_off)))
-			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(22.0)), Vector3(-arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)))
-			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 1.05 + arch_h * 0.72, z_off)))
-			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-22.0)), Vector3(arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)))
+			# Suya/zemine oturan beton köprü ayakları (iki uçta ve orta destek)
+			for px: float in [-half_span + 0.35, 0.0, half_span - 0.35]:
+				_batch_box(batches, pier_mat, Vector3(0.55, 0.90, 0.44), base_xf * Transform3D(Basis.IDENTITY, Vector3(px, -0.32, z_off)))
+			# Köprü kenar beton bordür kirişi
+			_batch_box(batches, pier_mat, Vector3(arch_span + 0.2, 0.24, 0.28), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.12, z_off)))
+			# Mat metalik korkuluk alt/üst çerçevesi ve dikmeler
+			_batch_box(batches, accent_mat, Vector3(arch_span, 0.08, 0.12), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.34, z_off)))
+			_batch_box(batches, handrail_mat, Vector3(arch_span + 0.1, 0.09, 0.20), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.98, z_off)))
+			_batch_box(batches, warm_strip_mat, Vector3(arch_span * 0.92, 0.04, 0.06), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.90, z_off * 0.96)))
+			var post_count := maxi(4, int(arch_span / 2.2))
+			for pi in range(post_count + 1):
+				var t := float(pi) / float(post_count)
+				var px := lerpf(-half_span + 0.15, half_span - 0.15, t)
+				_batch_box(batches, accent_mat, Vector3(0.10, 0.78, 0.12), base_xf * Transform3D(Basis.IDENTITY, Vector3(px, 0.60, z_off)))
+			# Ayaklara oturan çelik kemer kaburgaları ve düşey askı çubukları
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(24.0)), Vector3(-arch_span * 0.29, 0.96 + arch_h * 0.32, z_off)))
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.96 + arch_h * 0.66, z_off)))
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-24.0)), Vector3(arch_span * 0.29, 0.96 + arch_h * 0.32, z_off)))
+			for hx: float in [-arch_span * 0.20, 0.0, arch_span * 0.20]:
+				var hanger_h := arch_h * (0.64 if absf(hx) < 0.1 else 0.44)
+				_batch_box(batches, accent_mat, Vector3(0.07, hanger_h, 0.07), base_xf * Transform3D(Basis.IDENTITY, Vector3(hx, 0.96 + hanger_h * 0.5, z_off)))
 
 		created += 1
 
