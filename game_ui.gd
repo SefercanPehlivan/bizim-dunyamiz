@@ -63,6 +63,8 @@ var _backdrop: ColorRect
 var _map_panel: PanelContainer
 var _map_title_label: Label
 var _map_canvas_holder: Control
+var _map_viewport: SubViewport
+var _map_texture_rect: TextureRect
 var _map_static: _MapStaticCanvas
 var _map_dynamic: _MapDynamicCanvas
 
@@ -334,6 +336,7 @@ func _on_city_data_ready(data: Dictionary) -> void:
 			data.get("bounds_min", Vector2(-400, -480)),
 			data.get("bounds_max", Vector2(400, 480))
 		)
+	_refresh_static_map_viewport()
 	_update_street_hud()
 
 
@@ -491,7 +494,7 @@ func _apply_graphics_profile(mode: int) -> void:
 			_sun.shadow_blur = 0.80
 		else:
 			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-			_sun.directional_shadow_max_distance = 95.0
+			_sun.directional_shadow_max_distance = 70.0
 			_sun.shadow_bias = 0.08
 			_sun.shadow_blur = 1.0
 
@@ -536,14 +539,16 @@ func _apply_graphics_profile(mode: int) -> void:
 			env.fog_light_color = _day_fog_color
 			env.fog_sky_affect = 0.35
 
-		# Sinematik Filmic tonemap + Compatibility dostu yumuşak glow (neon, lambalar, yılbaşı ağacı, farlar)
+		# Sinematik Filmic tonemap + Yüksek Kalite / Gün Batımı / Gece modlarında yumuşak glow
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 		env.tonemap_exposure = 1.08 if is_night else (1.05 if is_sunset else 1.02)
-		env.glow_enabled = true
-		env.glow_intensity = 0.62 if is_night else (0.50 if is_sunset else (0.38 if is_high else 0.28))
-		env.glow_strength = 0.90 if (is_night or is_sunset) else 0.78
-		env.glow_bloom = 0.22 if is_night else (0.16 if is_sunset else 0.10)
-		env.glow_hdr_threshold = 0.80
+		var enable_glow := is_high or is_sunset or is_night
+		env.glow_enabled = enable_glow
+		if enable_glow:
+			env.glow_intensity = 0.62 if is_night else (0.50 if is_sunset else 0.38)
+			env.glow_strength = 0.90 if (is_night or is_sunset) else 0.78
+			env.glow_bloom = 0.22 if is_night else (0.16 if is_sunset else 0.10)
+			env.glow_hdr_threshold = 0.80
 		env.adjustment_enabled = is_high or is_sunset
 		if env.adjustment_enabled:
 			env.adjustment_saturation = 1.20 if is_sunset else 1.15
@@ -715,8 +720,21 @@ func _set_big_map(expanded: bool) -> void:
 		_map_title_label.text = "Mini Harita [M]"
 	_map_dynamic.is_big_map = expanded
 	_layout_map_panel()
-	_map_static.queue_redraw()
+	_refresh_static_map_viewport()
 	_map_dynamic.queue_redraw()
+
+
+func _refresh_static_map_viewport() -> void:
+	if _map_viewport == null or _map_static == null or _map_panel == null:
+		return
+	var target_w := maxi(64, int(_map_panel.size.x) - 16)
+	var target_h := maxi(64, int(_map_panel.size.y) - 38)
+	var target_sz := Vector2i(target_w, target_h)
+	if _map_viewport.size != target_sz:
+		_map_viewport.size = target_sz
+	_map_static.size = Vector2(target_sz)
+	_map_static.queue_redraw()
+	_map_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func _on_map_teleport_clicked(world_xz: Vector2) -> void:
@@ -743,8 +761,7 @@ func _layout_map_panel() -> void:
 		var panel_h := side + 34.0
 		_map_panel.position = Vector2(vp.x - panel_w - 14.0, 14.0)
 		_map_panel.size = Vector2(panel_w, panel_h)
-	if _map_static != null:
-		_map_static.queue_redraw()
+	_refresh_static_map_viewport()
 	if _map_dynamic != null:
 		_map_dynamic.queue_redraw()
 
@@ -882,10 +899,28 @@ func _build_ui() -> void:
 	_map_canvas_holder.clip_contents = true
 	map_vbox.add_child(_map_canvas_holder)
 
+	# Statik OSM harita katmanı tek karelik SubViewport (UPDATE_ONCE) ile önbelleklenir -> her karede 1 draw call
+	_map_viewport = SubViewport.new()
+	_map_viewport.name = "StaticMapViewport"
+	_map_viewport.disable_3d = true
+	_map_viewport.transparent_bg = false
+	_map_viewport.size = Vector2i(216, 216)
+	_map_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_map_canvas_holder.add_child(_map_viewport)
+
 	_map_static = _MapStaticCanvas.new()
-	_map_static.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_map_static.size = Vector2(216.0, 216.0)
 	_map_static.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_map_canvas_holder.add_child(_map_static)
+	_map_viewport.add_child(_map_static)
+
+	_map_texture_rect = TextureRect.new()
+	_map_texture_rect.name = "StaticMapTexture"
+	_map_texture_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_map_texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_map_texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_map_texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_map_texture_rect.texture = _map_viewport.get_texture()
+	_map_canvas_holder.add_child(_map_texture_rect)
 
 	_map_dynamic = _MapDynamicCanvas.new()
 	_map_dynamic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

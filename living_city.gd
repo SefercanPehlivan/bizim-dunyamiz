@@ -1,12 +1,12 @@
 extends Node3D
 
-## Yaşayan & Nefes Alan Eskişehir Modülü (GT 420M / 4 GB RAM / WebGL dostu):
-## - 18 selamlaşan Eskişehir yayası (Adalar, Doktorlar, Espark, Porsuk)
-## - 6 Porsuk ördeği/kuğusu, 6 sevilebilen sokak kedisi/köpeği, 5 gökyüzü kuşu
-## - 4 açık hava Porsuk kafesi ([E] Kafede Otur - oyuncu & partner karşılıklı)
-## - Kestaneci / Salep tezgâhı (buhar efektli, partneri anında ısıtır)
-## - Porsuk kıyısı sokak müzisyeni (gitar + yükselen nota efektleri)
-## - Espark ön meydanı büyük ışıklı Yılbaşı Ağacı
+## Yaşayan & Nefes Alan Eskişehir Modülü (GT 420M / 4 GB RAM / WebGL dostu - Batched Mesh):
+## - 18 selamlaşan Eskişehir yayası (paylaşılan materyal + birleştirilmiş gövde/baş mesh)
+## - 6 Porsuk ördeği/kuğusu (2 paylaşılan çok-yüzeyli ArrayMesh)
+## - 6 sevilebilen sokak kedisi/köpeği (birleştirilmiş gövde/baş/bacak + animasyonlu kuyruk)
+## - 5 gökyüzü kuşu
+## - 4 açık hava Porsuk kafesi (her biri tek çok-yüzeyli ArrayMesh)
+## - Kestaneci / Salep tezgâhı, Sokak Müzisyeni (35m nota sınırı), Espark Yılbaşı Ağacı
 
 const NPC_LINES: PackedStringArray = [
 	"İyi akşamlar!",
@@ -114,7 +114,83 @@ func _add_box(parent: Node3D, bsize: Vector3, pos: Vector3, mat: Material) -> Me
 	return mi
 
 
-# --- 1) 18 Selamlaşan Eskişehir Yayası ---
+func _batch_box(batches: Dictionary, mat: Material, box_size: Vector3, xform: Transform3D) -> void:
+	if not batches.has(mat):
+		var new_st := SurfaceTool.new()
+		new_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		batches[mat] = new_st
+	var st: SurfaceTool = batches[mat]
+	var hx := box_size.x * 0.5
+	var hy := box_size.y * 0.5
+	var hz := box_size.z * 0.5
+	var v000 := xform * Vector3(-hx, -hy, -hz)
+	var v100 := xform * Vector3(hx, -hy, -hz)
+	var v110 := xform * Vector3(hx, hy, -hz)
+	var v010 := xform * Vector3(-hx, hy, -hz)
+	var v001 := xform * Vector3(-hx, -hy, hz)
+	var v101 := xform * Vector3(hx, -hy, hz)
+	var v111 := xform * Vector3(hx, hy, hz)
+	var v011 := xform * Vector3(-hx, hy, hz)
+	var faces := [
+		[v001, v101, v111, v011],
+		[v100, v000, v010, v110],
+		[v101, v100, v110, v111],
+		[v000, v001, v011, v010],
+		[v011, v111, v110, v010],
+		[v000, v100, v101, v001],
+	]
+	for f in faces:
+		st.add_vertex(f[0])
+		st.add_vertex(f[1])
+		st.add_vertex(f[2])
+		st.add_vertex(f[0])
+		st.add_vertex(f[2])
+		st.add_vertex(f[3])
+
+
+func _batch_cylinder(batches: Dictionary, mat: Material, top_r: float, bot_r: float, h: float, segs: int, xform: Transform3D) -> void:
+	if not batches.has(mat):
+		var new_st := SurfaceTool.new()
+		new_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		batches[mat] = new_st
+	var st: SurfaceTool = batches[mat]
+	var hh := h * 0.5
+	var top_c := xform * Vector3(0.0, hh, 0.0)
+	var bot_c := xform * Vector3(0.0, -hh, 0.0)
+	for i in range(segs):
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float((i + 1) % segs) / float(segs)
+		var b0 := xform * Vector3(cos(a0) * bot_r, -hh, sin(a0) * bot_r)
+		var b1 := xform * Vector3(cos(a1) * bot_r, -hh, sin(a1) * bot_r)
+		var t0 := xform * Vector3(cos(a0) * top_r, hh, sin(a0) * top_r)
+		var t1 := xform * Vector3(cos(a1) * top_r, hh, sin(a1) * top_r)
+		st.add_vertex(b0)
+		st.add_vertex(t1)
+		st.add_vertex(b1)
+		st.add_vertex(b0)
+		st.add_vertex(t0)
+		st.add_vertex(t1)
+		if top_r > 0.001:
+			st.add_vertex(top_c)
+			st.add_vertex(t0)
+			st.add_vertex(t1)
+		if bot_r > 0.001:
+			st.add_vertex(bot_c)
+			st.add_vertex(b1)
+			st.add_vertex(b0)
+
+
+func _commit_batches_to_mesh(batches: Dictionary) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	for mat in batches.keys():
+		var st: SurfaceTool = batches[mat]
+		st.generate_normals()
+		st.set_material(mat)
+		st.commit(mesh)
+	return mesh
+
+
+# --- 1) 18 Selamlaşan Eskişehir Yayası (paylaşılan materyal + birleştirilmiş gövde/baş) ---
 
 func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vector2, espark_pos: Vector2) -> void:
 	var npc_root := Node3D.new()
@@ -122,7 +198,6 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 	add_child(npc_root)
 
 	var routes: Array[Dictionary] = [
-		# Başlangıç, Adalar, Espark ve Doktorlar çevresi garanti yürüyüş hatları
 		{"a": _safe_dry(Vector2(-8.0, -10.0)), "b": _safe_dry(Vector2(14.0, -10.0))},
 		{"a": _safe_dry(Vector2(-12.0, 8.0)), "b": _safe_dry(Vector2(-12.0, -14.0))},
 		{"a": _safe_dry(adalar_pos + Vector2(-26.0, -2.0)), "b": _safe_dry(adalar_pos + Vector2(22.0, -2.0))},
@@ -135,7 +210,6 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 		{"a": _safe_dry(doktorlar_pos + Vector2(-16.0, 6.0)), "b": _safe_dry(doktorlar_pos + Vector2(18.0, 6.0))},
 	]
 
-	# OSM yaya yollarından ek rotalar topla (toplam 18 yaya)
 	for fw in footways:
 		if routes.size() >= 18:
 			break
@@ -155,42 +229,76 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 		Color(0.72, 0.36, 0.24),
 	]
 
+	# Paylaşılan materyaller (18 yaya için tek pants_mat, tek skin_mat, 7 coat_mat)
+	var pants_mat := StandardMaterial3D.new()
+	pants_mat.albedo_color = Color(0.16, 0.17, 0.20)
+	pants_mat.roughness = 0.80
+	var skin_mat := StandardMaterial3D.new()
+	skin_mat.albedo_color = Color(0.92, 0.77, 0.65)
+	skin_mat.roughness = 0.72
+
+	var coat_mats: Array[StandardMaterial3D] = []
+	var body_meshes: Array[ArrayMesh] = []
+	for col in coat_colors:
+		var cm := StandardMaterial3D.new()
+		cm.albedo_color = col
+		cm.roughness = 0.72
+		coat_mats.append(cm)
+		var batches: Dictionary = {}
+		_batch_box(batches, cm, Vector3(0.38, 0.56, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.04, 0.0)))
+		_batch_box(batches, skin_mat, Vector3(0.26, 0.28, 0.26), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.48, 0.0)))
+		body_meshes.append(_commit_batches_to_mesh(batches))
+
+	var shared_arm_box := BoxMesh.new()
+	shared_arm_box.size = Vector3(0.10, 0.48, 0.11)
+	var shared_leg_box := BoxMesh.new()
+	shared_leg_box.size = Vector3(0.13, 0.68, 0.14)
+
 	for i in range(routes.size()):
 		var r: Dictionary = routes[i]
 		var a: Vector2 = r["a"]
 		var b: Vector2 = r["b"]
+		var c_idx := i % coat_mats.size()
+
 		var npc := Node3D.new()
 		npc.name = "Yaya_%d" % (i + 1)
 		npc.add_to_group("interactive_npc")
 		npc_root.add_child(npc)
 
-		var coat_mat := StandardMaterial3D.new()
-		coat_mat.albedo_color = coat_colors[i % coat_colors.size()]
-		coat_mat.roughness = 0.72
-		var pants_mat := StandardMaterial3D.new()
-		pants_mat.albedo_color = Color(0.16, 0.17, 0.20)
-		pants_mat.roughness = 0.80
-		var skin_mat := StandardMaterial3D.new()
-		skin_mat.albedo_color = Color(0.92, 0.77, 0.65)
-		skin_mat.roughness = 0.72
-
-		_add_box(npc, Vector3(0.38, 0.56, 0.22), Vector3(0.0, 1.04, 0.0), coat_mat)
-		_add_box(npc, Vector3(0.26, 0.28, 0.26), Vector3(0.0, 1.48, 0.0), skin_mat)
+		var torso_mi := MeshInstance3D.new()
+		torso_mi.mesh = body_meshes[c_idx]
+		torso_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		npc.add_child(torso_mi)
 
 		var arm_r := Node3D.new()
 		arm_r.position = Vector3(0.24, 1.24, 0.0)
 		npc.add_child(arm_r)
-		_add_box(arm_r, Vector3(0.10, 0.48, 0.11), Vector3(0.0, -0.22, 0.0), coat_mat)
+		var arm_mi := MeshInstance3D.new()
+		arm_mi.mesh = shared_arm_box
+		arm_mi.material_override = coat_mats[c_idx]
+		arm_mi.position = Vector3(0.0, -0.22, 0.0)
+		arm_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		arm_r.add_child(arm_mi)
 
 		var leg_l := Node3D.new()
 		leg_l.position = Vector3(-0.10, 0.72, 0.0)
 		npc.add_child(leg_l)
-		_add_box(leg_l, Vector3(0.13, 0.68, 0.14), Vector3(0.0, -0.34, 0.0), pants_mat)
+		var ll_mi := MeshInstance3D.new()
+		ll_mi.mesh = shared_leg_box
+		ll_mi.material_override = pants_mat
+		ll_mi.position = Vector3(0.0, -0.34, 0.0)
+		ll_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		leg_l.add_child(ll_mi)
 
 		var leg_r := Node3D.new()
 		leg_r.position = Vector3(0.10, 0.72, 0.0)
 		npc.add_child(leg_r)
-		_add_box(leg_r, Vector3(0.13, 0.68, 0.14), Vector3(0.0, -0.34, 0.0), pants_mat)
+		var lr_mi := MeshInstance3D.new()
+		lr_mi.mesh = shared_leg_box
+		lr_mi.material_override = pants_mat
+		lr_mi.position = Vector3(0.0, -0.34, 0.0)
+		lr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		leg_r.add_child(lr_mi)
 
 		var lbl := Label3D.new()
 		lbl.visible = false
@@ -202,6 +310,7 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 		lbl.modulate = Color(1.0, 0.98, 0.90)
 		lbl.outline_modulate = Color(0.10, 0.12, 0.16)
 		lbl.shaded = false
+		lbl.visibility_range_end = 70.0
 		npc.add_child(lbl)
 
 		var t0 := float(i % 5) * 0.2
@@ -242,7 +351,7 @@ func greet_npc(npc_node: Node3D, look_at_pos: Vector3) -> void:
 	lbl.visible = true
 
 
-# --- 2) Porsuk Ördekleri, Sokak Kedileri/Köpekleri ve Gökyüzü Kuşları ---
+# --- 2) Porsuk Ördekleri (2 paylaşılan ArrayMesh), Sokak Hayvanları ve Gökyüzü Kuşları ---
 
 func _spawn_porsuk_ducks(porsuk_pts: PackedVector2Array) -> void:
 	if porsuk_pts.size() < 4:
@@ -261,15 +370,24 @@ func _spawn_porsuk_ducks(porsuk_pts: PackedVector2Array) -> void:
 	beak_mat.albedo_color = Color(0.96, 0.56, 0.12)
 	beak_mat.roughness = 0.5
 
+	var swan_batches: Dictionary = {}
+	_batch_box(swan_batches, white_mat, Vector3(0.36, 0.24, 0.54), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.12, 0.0)))
+	_batch_box(swan_batches, white_mat, Vector3(0.14, 0.26, 0.14), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.28, -0.20)))
+	_batch_box(swan_batches, beak_mat, Vector3(0.10, 0.06, 0.12), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.34, -0.30)))
+	var swan_mesh := _commit_batches_to_mesh(swan_batches)
+
+	var duck_batches: Dictionary = {}
+	_batch_box(duck_batches, white_mat, Vector3(0.28, 0.20, 0.42), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.12, 0.0)))
+	_batch_box(duck_batches, green_head, Vector3(0.14, 0.16, 0.14), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.22, -0.20)))
+	_batch_box(duck_batches, beak_mat, Vector3(0.10, 0.06, 0.12), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.25, -0.30)))
+	var duck_mesh := _commit_batches_to_mesh(duck_batches)
+
 	for i in range(6):
-		var duck := Node3D.new()
+		var duck := MeshInstance3D.new()
 		duck.name = "Ordek_%d" % (i + 1)
+		duck.mesh = swan_mesh if (i % 3 == 0) else duck_mesh
+		duck.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(duck)
-		var is_swan := (i % 3 == 0)
-		var body_s := Vector3(0.36, 0.24, 0.54) if is_swan else Vector3(0.28, 0.20, 0.42)
-		_add_box(duck, body_s, Vector3(0.0, 0.12, 0.0), white_mat)
-		_add_box(duck, Vector3(0.14, 0.26 if is_swan else 0.16, 0.14), Vector3(0.0, 0.28 if is_swan else 0.22, -0.20), white_mat if is_swan else green_head)
-		_add_box(duck, Vector3(0.10, 0.06, 0.12), Vector3(0.0, 0.34 if is_swan else 0.25, -0.30), beak_mat)
 
 		var idx := clampi(int(float(i + 1) / 7.0 * float(porsuk_pts.size() - 1)), 1, porsuk_pts.size() - 2)
 		var center := porsuk_pts[idx]
@@ -313,12 +431,21 @@ func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos:
 
 		var is_dog: bool = bool(sp["is_dog"])
 		var s := 1.25 if is_dog else 0.78
-		_add_box(pet, Vector3(0.26 * s, 0.24 * s, 0.52 * s), Vector3(0.0, 0.26 * s, 0.0), fur_mat)
-		_add_box(pet, Vector3(0.22 * s, 0.22 * s, 0.24 * s), Vector3(0.0, 0.40 * s, -0.28 * s), fur_mat)
+
+		# Gövde + baş + 4 bacak tek ArrayMesh içinde
+		var batches: Dictionary = {}
+		_batch_box(batches, fur_mat, Vector3(0.26 * s, 0.24 * s, 0.52 * s), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.26 * s, 0.0)))
+		_batch_box(batches, fur_mat, Vector3(0.22 * s, 0.22 * s, 0.24 * s), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.40 * s, -0.28 * s)))
 		for lx: float in [-0.09, 0.09]:
 			for lz: float in [-0.16, 0.16]:
-				_add_box(pet, Vector3(0.07 * s, 0.22 * s, 0.07 * s), Vector3(lx * s, 0.11 * s, lz * s), fur_mat)
+				_batch_box(batches, fur_mat, Vector3(0.07 * s, 0.22 * s, 0.07 * s), Transform3D(Basis.IDENTITY, Vector3(lx * s, 0.11 * s, lz * s)))
 
+		var body_mi := MeshInstance3D.new()
+		body_mi.mesh = _commit_batches_to_mesh(batches)
+		body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pet.add_child(body_mi)
+
+		# Sadece sallanan kuyruk pivotu ayrı
 		var tail := Node3D.new()
 		tail.position = Vector3(0.0, 0.32 * s, 0.26 * s)
 		pet.add_child(tail)
@@ -367,16 +494,38 @@ func _spawn_sky_birds() -> void:
 	bird_mat.albedo_color = Color(0.92, 0.93, 0.95)
 	bird_mat.roughness = 0.6
 
+	var body_box := BoxMesh.new()
+	body_box.size = Vector3(0.18, 0.12, 0.45)
+	var wing_box := BoxMesh.new()
+	wing_box.size = Vector3(0.55, 0.04, 0.22)
+
 	for i in range(5):
 		var bird := Node3D.new()
 		root.add_child(bird)
-		_add_box(bird, Vector3(0.18, 0.12, 0.45), Vector3.ZERO, bird_mat)
+		var bmi := MeshInstance3D.new()
+		bmi.mesh = body_box
+		bmi.material_override = bird_mat
+		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bird.add_child(bmi)
+
 		var wl := Node3D.new()
 		bird.add_child(wl)
-		_add_box(wl, Vector3(0.55, 0.04, 0.22), Vector3(-0.30, 0.0, 0.0), bird_mat)
+		var wl_mi := MeshInstance3D.new()
+		wl_mi.mesh = wing_box
+		wl_mi.material_override = bird_mat
+		wl_mi.position = Vector3(-0.30, 0.0, 0.0)
+		wl_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wl.add_child(wl_mi)
+
 		var wr := Node3D.new()
 		bird.add_child(wr)
-		_add_box(wr, Vector3(0.55, 0.04, 0.22), Vector3(0.30, 0.0, 0.0), bird_mat)
+		var wr_mi := MeshInstance3D.new()
+		wr_mi.mesh = wing_box
+		wr_mi.material_override = bird_mat
+		wr_mi.position = Vector3(0.30, 0.0, 0.0)
+		wr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wr.add_child(wr_mi)
+
 		_birds.append({
 			"node": bird,
 			"wl": wl,
@@ -402,6 +551,12 @@ func _spawn_porsuk_cafes(adalar_pos: Vector2) -> void:
 	var cup_mat := StandardMaterial3D.new()
 	cup_mat.albedo_color = Color(0.96, 0.94, 0.90)
 	cup_mat.roughness = 0.35
+	var sign_glow := StandardMaterial3D.new()
+	sign_glow.albedo_color = Color(1.0, 0.92, 0.70)
+	sign_glow.emission_enabled = true
+	sign_glow.emission = Color(1.0, 0.78, 0.36)
+	sign_glow.emission_energy_multiplier = 1.4
+	_glow_mats.append(sign_glow)
 
 	var cafe_defs := [
 		{"name": "Adalar Kahve", "pos": _safe_dry(adalar_pos + Vector2(-15.0, -5.0)), "col": Color(0.14, 0.64, 0.66)},
@@ -423,26 +578,23 @@ func _spawn_porsuk_cafes(adalar_pos: Vector2) -> void:
 		umb_mat.albedo_color = cd["col"]
 		umb_mat.roughness = 0.75
 
-		var sign_glow := StandardMaterial3D.new()
-		sign_glow.albedo_color = Color(1.0, 0.92, 0.70)
-		sign_glow.emission_enabled = true
-		sign_glow.emission = Color(1.0, 0.78, 0.36)
-		sign_glow.emission_energy_multiplier = 1.4
-		_glow_mats.append(sign_glow)
-
-		# Masa, 2 karşılıklı sandalye, şemsiye, kahve fincanları ve ışıklı tabela
-		_add_box(cafe, Vector3(0.95, 0.08, 0.95), Vector3(0.0, 0.74, 0.0), wood_mat)
-		_add_box(cafe, Vector3(0.10, 0.74, 0.10), Vector3(0.0, 0.37, 0.0), wood_mat)
-		_add_box(cafe, Vector3(0.10, 0.12, 0.10), Vector3(-0.22, 0.84, 0.0), cup_mat)
-		_add_box(cafe, Vector3(0.10, 0.12, 0.10), Vector3(0.22, 0.84, 0.0), cup_mat)
-
+		var batches: Dictionary = {}
+		_batch_box(batches, wood_mat, Vector3(0.95, 0.08, 0.95), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.74, 0.0)))
+		_batch_box(batches, wood_mat, Vector3(0.10, 0.74, 0.10), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.37, 0.0)))
+		_batch_box(batches, cup_mat, Vector3(0.10, 0.12, 0.10), Transform3D(Basis.IDENTITY, Vector3(-0.22, 0.84, 0.0)))
+		_batch_box(batches, cup_mat, Vector3(0.10, 0.12, 0.10), Transform3D(Basis.IDENTITY, Vector3(0.22, 0.84, 0.0)))
 		for sx: float in [-0.85, 0.85]:
-			_add_box(cafe, Vector3(0.46, 0.08, 0.46), Vector3(sx, 0.46, 0.0), wood_mat)
-			_add_box(cafe, Vector3(0.08, 0.48, 0.46), Vector3(sx + signf(sx) * 0.21, 0.72, 0.0), wood_mat)
+			_batch_box(batches, wood_mat, Vector3(0.46, 0.08, 0.46), Transform3D(Basis.IDENTITY, Vector3(sx, 0.46, 0.0)))
+			_batch_box(batches, wood_mat, Vector3(0.08, 0.48, 0.46), Transform3D(Basis.IDENTITY, Vector3(sx + signf(sx) * 0.21, 0.72, 0.0)))
+		_batch_box(batches, wood_mat, Vector3(0.07, 2.35, 0.07), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.25, 0.0)))
+		_batch_box(batches, umb_mat, Vector3(2.35, 0.12, 2.35), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.42, 0.0)))
+		_batch_box(batches, sign_glow, Vector3(0.36, 0.10, 0.36), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.32, 0.0)))
 
-		_add_box(cafe, Vector3(0.07, 2.35, 0.07), Vector3(0.0, 1.25, 0.0), wood_mat)
-		_add_box(cafe, Vector3(2.35, 0.12, 2.35), Vector3(0.0, 2.42, 0.0), umb_mat)
-		_add_box(cafe, Vector3(0.36, 0.10, 0.36), Vector3(0.0, 2.32, 0.0), sign_glow)
+		var mi := MeshInstance3D.new()
+		mi.name = "CafeMesh"
+		mi.mesh = _commit_batches_to_mesh(batches)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		cafe.add_child(mi)
 
 		var lbl := Label3D.new()
 		lbl.text = str(cd["name"])
@@ -454,9 +606,9 @@ func _spawn_porsuk_cafes(adalar_pos: Vector2) -> void:
 		lbl.modulate = Color(1.0, 0.96, 0.86)
 		lbl.outline_modulate = Color(0.16, 0.10, 0.08)
 		lbl.shaded = false
+		lbl.visibility_range_end = 70.0
 		cafe.add_child(lbl)
 
-		# Karşılıklı oturma noktaları (oyuncu -X, partner +X, birbirlerine bakar)
 		cafe.set_meta("seat_a", Vector3(pos2.x - 0.85, 0.26, pos2.y))
 		cafe.set_meta("yaw_a", -PI * 0.5)
 		cafe.set_meta("seat_b", Vector3(pos2.x + 0.85, 0.26, pos2.y))
@@ -482,13 +634,19 @@ func _spawn_kestaneci_stall(adalar_pos: Vector2) -> void:
 	warm_glow.emission_energy_multiplier = 2.0
 	_glow_mats.append(warm_glow)
 
-	_add_box(stall, Vector3(1.85, 0.98, 1.05), Vector3(0.0, 0.49, 0.0), red_mat)
-	_add_box(stall, Vector3(1.95, 0.16, 1.25), Vector3(0.0, 2.25, 0.0), red_mat)
+	var batches: Dictionary = {}
+	_batch_box(batches, red_mat, Vector3(1.85, 0.98, 1.05), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.49, 0.0)))
+	_batch_box(batches, red_mat, Vector3(1.95, 0.16, 1.25), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.25, 0.0)))
 	for px: float in [-0.85, 0.85]:
-		_add_box(stall, Vector3(0.08, 1.25, 0.08), Vector3(px, 1.60, 0.42), red_mat)
-	_add_box(stall, Vector3(0.75, 0.28, 0.55), Vector3(0.0, 1.10, 0.0), warm_glow)
+		_batch_box(batches, red_mat, Vector3(0.08, 1.25, 0.08), Transform3D(Basis.IDENTITY, Vector3(px, 1.60, 0.42)))
+	_batch_box(batches, warm_glow, Vector3(0.75, 0.28, 0.55), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.10, 0.0)))
 
-	# Hafif sıcak buhar / duman efekti (CPUParticles3D)
+	var mi := MeshInstance3D.new()
+	mi.name = "StallMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	stall.add_child(mi)
+
 	var steam := CPUParticles3D.new()
 	steam.position = Vector3(0.0, 1.28, 0.0)
 	steam.amount = 14
@@ -518,6 +676,7 @@ func _spawn_kestaneci_stall(adalar_pos: Vector2) -> void:
 	lbl.modulate = Color(1.0, 0.92, 0.70)
 	lbl.outline_modulate = Color(0.32, 0.10, 0.06)
 	lbl.shaded = false
+	lbl.visibility_range_end = 70.0
 	stall.add_child(lbl)
 
 
@@ -539,14 +698,19 @@ func _spawn_street_musician(adalar_pos: Vector2) -> void:
 	skin.albedo_color = Color(0.92, 0.78, 0.65)
 	skin.roughness = 0.72
 
-	_add_box(mus, Vector3(0.38, 0.58, 0.24), Vector3(0.0, 1.02, 0.0), jacket)
-	_add_box(mus, Vector3(0.26, 0.28, 0.26), Vector3(0.0, 1.46, 0.0), skin)
-	_add_box(mus, Vector3(0.32, 0.72, 0.22), Vector3(0.0, 0.36, 0.0), jacket)
-	# Gitar gövdesi + sapı
-	var g_body := _add_box(mus, Vector3(0.46, 0.30, 0.12), Vector3(0.05, 0.98, -0.22), guitar_mat)
-	g_body.rotation.z = deg_to_rad(18.0)
-	var g_neck := _add_box(mus, Vector3(0.55, 0.08, 0.08), Vector3(-0.32, 1.12, -0.22), guitar_mat)
-	g_neck.rotation.z = deg_to_rad(18.0)
+	var batches: Dictionary = {}
+	_batch_box(batches, jacket, Vector3(0.38, 0.58, 0.24), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.02, 0.0)))
+	_batch_box(batches, skin, Vector3(0.26, 0.28, 0.26), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.46, 0.0)))
+	_batch_box(batches, jacket, Vector3(0.32, 0.72, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.36, 0.0)))
+	var g_rot := Basis(Vector3.BACK, deg_to_rad(18.0))
+	_batch_box(batches, guitar_mat, Vector3(0.46, 0.30, 0.12), Transform3D(g_rot, Vector3(0.05, 0.98, -0.22)))
+	_batch_box(batches, guitar_mat, Vector3(0.55, 0.08, 0.08), Transform3D(g_rot, Vector3(-0.32, 1.12, -0.22)))
+
+	var mi := MeshInstance3D.new()
+	mi.name = "MusicianMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mus.add_child(mi)
 
 	_musician_arm = Node3D.new()
 	_musician_arm.position = Vector3(0.24, 1.20, -0.05)
@@ -599,7 +763,6 @@ func _spawn_christmas_tree(pos2: Vector2) -> void:
 	tree.position = Vector3(pos2.x, 0.06, pos2.y)
 	add_child(tree)
 
-	# res://assets/props/yilbasi_agaci.glb varsa otomatik yükle
 	var custom_tree := _try_load_tree_glb()
 	if custom_tree != null:
 		tree.add_child(custom_tree)
@@ -635,9 +798,9 @@ func _spawn_christmas_tree(pos2: Vector2) -> void:
 		_glow_mats.append(om)
 		orn_mats.append(om)
 
-	_add_box(tree, Vector3(0.7, 1.1, 0.7), Vector3(0.0, 0.55, 0.0), trunk_mat)
+	var batches: Dictionary = {}
+	_batch_box(batches, trunk_mat, Vector3(0.7, 1.1, 0.7), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.55, 0.0)))
 
-	# 4 katmanlı büyük çam ağacı (~8.5 m yüksekliğinde)
 	var tiers := [
 		{"y": 2.1, "r": 2.7, "h": 2.4},
 		{"y": 3.8, "r": 2.15, "h": 2.2},
@@ -646,34 +809,26 @@ func _spawn_christmas_tree(pos2: Vector2) -> void:
 	]
 	for ti in range(tiers.size()):
 		var td: Dictionary = tiers[ti]
-		var cone := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.08
-		cm.bottom_radius = float(td["r"])
-		cm.height = float(td["h"])
-		cm.radial_segments = 10
-		cone.mesh = cm
-		cone.material_override = pine_mat
-		cone.position = Vector3(0.0, float(td["y"]), 0.0)
-		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		tree.add_child(cone)
-
-		# Katman çevresinde parlayan yılbaşı süsleri
+		_batch_cylinder(batches, pine_mat, 0.08, float(td["r"]), float(td["h"]), 10, Transform3D(Basis.IDENTITY, Vector3(0.0, float(td["y"]), 0.0)))
 		var orn_count := 6 - ti
 		var r_orn := float(td["r"]) * 0.82
 		for oi in range(orn_count):
 			var ang := TAU * float(oi) / float(orn_count) + float(ti) * 0.5
-			_add_box(
-				tree,
+			_batch_box(
+				batches,
+				orn_mats[(ti + oi) % orn_mats.size()],
 				Vector3(0.22, 0.22, 0.22),
-				Vector3(cos(ang) * r_orn, float(td["y"]) - float(td["h"]) * 0.30, sin(ang) * r_orn),
-				orn_mats[(ti + oi) % orn_mats.size()]
+				Transform3D(Basis.IDENTITY, Vector3(cos(ang) * r_orn, float(td["y"]) - float(td["h"]) * 0.30, sin(ang) * r_orn))
 			)
 
-	# Tepe yıldızı
-	_add_box(tree, Vector3(0.68, 0.68, 0.22), Vector3(0.0, 7.85, 0.0), star_mat)
-	var star2 := _add_box(tree, Vector3(0.68, 0.68, 0.22), Vector3(0.0, 7.85, 0.0), star_mat)
-	star2.rotation.z = PI * 0.25
+	_batch_box(batches, star_mat, Vector3(0.68, 0.68, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, 7.85, 0.0)))
+	_batch_box(batches, star_mat, Vector3(0.68, 0.68, 0.22), Transform3D(Basis(Vector3.BACK, PI * 0.25), Vector3(0.0, 7.85, 0.0)))
+
+	var tree_mi := MeshInstance3D.new()
+	tree_mi.name = "ChristmasTreeMesh"
+	tree_mi.mesh = _commit_batches_to_mesh(batches)
+	tree_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tree.add_child(tree_mi)
 
 
 # --- Canlı Şehir Animasyon Döngüsü ---
@@ -681,7 +836,6 @@ func _spawn_christmas_tree(pos2: Vector2) -> void:
 func _process(delta: float) -> void:
 	_time_acc += delta
 
-	# 1) Yayalar
 	var p_pos := _player.global_position if _player != null else Vector3(9999, 0, 9999)
 	var c_pos := _car.global_position if _car != null else Vector3(9999, 0, 9999)
 	for item in _npcs:
@@ -701,7 +855,6 @@ func _process(delta: float) -> void:
 				arm_r.rotation.z = 0.0
 			continue
 
-		# Oyuncu veya araç çok yakınsa durup kenara yol ver
 		var dp := Vector2(node.global_position.x - p_pos.x, node.global_position.z - p_pos.z).length_squared()
 		var dc := Vector2(node.global_position.x - c_pos.x, node.global_position.z - c_pos.z).length_squared()
 		if dp < 2.2 * 2.2 or dc < 4.5 * 4.5:
@@ -730,7 +883,6 @@ func _process(delta: float) -> void:
 		leg_r.rotation.x = -swing
 		arm_r.rotation.x = -swing * 0.6
 
-	# 2) Porsuk ördekleri
 	for d in _ducks:
 		var ang: float = float(d["angle"]) + float(d["speed"]) * delta
 		d["angle"] = ang
@@ -742,7 +894,6 @@ func _process(delta: float) -> void:
 		dn.position = Vector3(nx, 0.05 + sin(_time_acc * 3.0 + ang) * 0.015, nz)
 		dn.rotation.y = atan2(sin(ang), -cos(ang))
 
-	# 3) Sokak hayvanları (sevince zıplama + kuyruk sallama)
 	for pet in _pets:
 		var tail: Node3D = pet["tail"]
 		var ht: float = float(pet["happy_timer"])
@@ -756,7 +907,6 @@ func _process(delta: float) -> void:
 			tail.rotation.z = sin(_time_acc * 4.5) * 0.18
 			pn.position.y = float(pet["base_y"])
 
-	# 4) Gökyüzü kuşları
 	for b in _birds:
 		var ang: float = float(b["angle"]) + float(b["speed"]) * delta
 		b["angle"] = ang
@@ -769,7 +919,6 @@ func _process(delta: float) -> void:
 		(b["wl"] as Node3D).rotation.z = flap
 		(b["wr"] as Node3D).rotation.z = -flap
 
-	# 5) Sokak müzisyeni gitar hareketi + yükselen notalar
 	if _musician_arm != null:
 		_musician_arm.rotation.x = sin(_time_acc * 9.0) * 0.35
 		_note_timer += delta
@@ -779,6 +928,8 @@ func _process(delta: float) -> void:
 
 
 func _spawn_music_note() -> void:
+	if _player == null or _player.global_position.distance_squared_to(_musician_pos) > 35.0 * 35.0:
+		return
 	var note := Label3D.new()
 	note.text = "♪" if (_next_rand() % 2 == 0) else "♫"
 	note.billboard = BaseMaterial3D.BILLBOARD_ENABLED

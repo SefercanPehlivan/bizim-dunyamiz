@@ -62,6 +62,12 @@ var _water_mat: StandardMaterial3D
 var _lamp_glow_mat: StandardMaterial3D
 var _moving_glow_mats: Array[StandardMaterial3D] = []
 var _trees_multimesh: MultiMeshInstance3D
+var _shared_bench_mesh: ArrayMesh = null
+var _shared_estram_mesh: ArrayMesh = null
+var _cafe_post_mat: StandardMaterial3D = null
+var _cafe_cream_mat: StandardMaterial3D = null
+var _cafe_glow_mat: StandardMaterial3D = null
+var _landmark_post_mat: StandardMaterial3D = null
 var _trees_cast_shadow: bool = false
 var _golden_hour_enabled: bool = false
 var _map_data: Dictionary = {}
@@ -398,6 +404,12 @@ func _clip_polyline_to_extent(pts: PackedVector2Array, margin: float = MAX_WORLD
 
 func _clear_previous_meshes() -> void:
 	_trees_multimesh = null
+	_shared_bench_mesh = null
+	_shared_estram_mesh = null
+	_cafe_post_mat = null
+	_cafe_cream_mat = null
+	_cafe_glow_mat = null
+	_landmark_post_mat = null
 	_wall_mat = null
 	_water_mat = null
 	_lamp_glow_mat = null
@@ -2054,13 +2066,9 @@ func _spawn_interactive_benches(
 	return placed
 
 
-func _create_bench_node(parent: Node3D, bench_name: String, pos_xz: Vector2, yaw: float) -> void:
-	var bench := StaticBody3D.new()
-	bench.name = bench_name
-	bench.position = Vector3(pos_xz.x, 0.0, pos_xz.y)
-	bench.rotation.y = yaw
-	bench.add_to_group("interactive_bench")
-
+func _get_or_create_bench_mesh() -> ArrayMesh:
+	if _shared_bench_mesh != null:
+		return _shared_bench_mesh
 	var wood_mat := StandardMaterial3D.new()
 	wood_mat.albedo_color = Color(0.56, 0.34, 0.18)
 	wood_mat.roughness = 0.85
@@ -2071,31 +2079,28 @@ func _create_bench_node(parent: Node3D, bench_name: String, pos_xz: Vector2, yaw
 	iron_mat.roughness = 0.55
 	iron_mat.metallic = 0.6
 
-	var seat_mesh := MeshInstance3D.new()
-	var seat_box := BoxMesh.new()
-	seat_box.size = Vector3(1.85, 0.1, 0.58)
-	seat_mesh.mesh = seat_box
-	seat_mesh.material_override = wood_mat
-	seat_mesh.position = Vector3(0.0, 0.48, 0.0)
-	bench.add_child(seat_mesh)
-
-	var back_mesh := MeshInstance3D.new()
-	var back_box := BoxMesh.new()
-	back_box.size = Vector3(1.85, 0.42, 0.08)
-	back_mesh.mesh = back_box
-	back_mesh.material_override = wood_mat
-	back_mesh.position = Vector3(0.0, 0.78, -0.26)
-	back_mesh.rotation.x = deg_to_rad(-12.0)
-	bench.add_child(back_mesh)
-
+	var batches: Dictionary = {}
+	_batch_box(batches, wood_mat, Vector3(1.85, 0.1, 0.58), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.48, 0.0)))
+	_batch_box(batches, wood_mat, Vector3(1.85, 0.42, 0.08), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-12.0)), Vector3(0.0, 0.78, -0.26)))
 	for lx: float in [-0.74, 0.74]:
-		var leg_mesh := MeshInstance3D.new()
-		var leg_box := BoxMesh.new()
-		leg_box.size = Vector3(0.10, 0.48, 0.52)
-		leg_mesh.mesh = leg_box
-		leg_mesh.material_override = iron_mat
-		leg_mesh.position = Vector3(lx, 0.24, 0.0)
-		bench.add_child(leg_mesh)
+		_batch_box(batches, iron_mat, Vector3(0.10, 0.48, 0.52), Transform3D(Basis.IDENTITY, Vector3(lx, 0.24, 0.0)))
+
+	_shared_bench_mesh = _commit_batches_to_mesh(batches)
+	return _shared_bench_mesh
+
+
+func _create_bench_node(parent: Node3D, bench_name: String, pos_xz: Vector2, yaw: float) -> void:
+	var bench := StaticBody3D.new()
+	bench.name = bench_name
+	bench.position = Vector3(pos_xz.x, 0.0, pos_xz.y)
+	bench.rotation.y = yaw
+	bench.add_to_group("interactive_bench")
+
+	var mesh_inst := MeshInstance3D.new()
+	mesh_inst.name = "BenchMesh"
+	mesh_inst.mesh = _get_or_create_bench_mesh()
+	mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bench.add_child(mesh_inst)
 
 	var col := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
@@ -2379,6 +2384,82 @@ func _create_ground_texture() -> ImageTexture:
 # Faz 1B: Renkli Porsuk Köprüleri, Hareketli Estram, Esbot/Gondol ve İkonik Mekânlar
 # ==============================================================================
 
+func _batch_box(batches: Dictionary, mat: Material, box_size: Vector3, xform: Transform3D) -> void:
+	if not batches.has(mat):
+		var new_st := SurfaceTool.new()
+		new_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		batches[mat] = new_st
+	var st: SurfaceTool = batches[mat]
+	var hx := box_size.x * 0.5
+	var hy := box_size.y * 0.5
+	var hz := box_size.z * 0.5
+	var v000 := xform * Vector3(-hx, -hy, -hz)
+	var v100 := xform * Vector3(hx, -hy, -hz)
+	var v110 := xform * Vector3(hx, hy, -hz)
+	var v010 := xform * Vector3(-hx, hy, -hz)
+	var v001 := xform * Vector3(-hx, -hy, hz)
+	var v101 := xform * Vector3(hx, -hy, hz)
+	var v111 := xform * Vector3(hx, hy, hz)
+	var v011 := xform * Vector3(-hx, hy, hz)
+	var faces := [
+		[v001, v101, v111, v011],
+		[v100, v000, v010, v110],
+		[v101, v100, v110, v111],
+		[v000, v001, v011, v010],
+		[v011, v111, v110, v010],
+		[v000, v100, v101, v001],
+	]
+	for f in faces:
+		st.add_vertex(f[0])
+		st.add_vertex(f[1])
+		st.add_vertex(f[2])
+		st.add_vertex(f[0])
+		st.add_vertex(f[2])
+		st.add_vertex(f[3])
+
+
+func _batch_cylinder(batches: Dictionary, mat: Material, top_r: float, bot_r: float, h: float, segs: int, xform: Transform3D) -> void:
+	if not batches.has(mat):
+		var new_st := SurfaceTool.new()
+		new_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		batches[mat] = new_st
+	var st: SurfaceTool = batches[mat]
+	var hh := h * 0.5
+	var top_c := xform * Vector3(0.0, hh, 0.0)
+	var bot_c := xform * Vector3(0.0, -hh, 0.0)
+	for i in range(segs):
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float((i + 1) % segs) / float(segs)
+		var b0 := xform * Vector3(cos(a0) * bot_r, -hh, sin(a0) * bot_r)
+		var b1 := xform * Vector3(cos(a1) * bot_r, -hh, sin(a1) * bot_r)
+		var t0 := xform * Vector3(cos(a0) * top_r, hh, sin(a0) * top_r)
+		var t1 := xform * Vector3(cos(a1) * top_r, hh, sin(a1) * top_r)
+		st.add_vertex(b0)
+		st.add_vertex(t1)
+		st.add_vertex(b1)
+		st.add_vertex(b0)
+		st.add_vertex(t0)
+		st.add_vertex(t1)
+		if top_r > 0.001:
+			st.add_vertex(top_c)
+			st.add_vertex(t0)
+			st.add_vertex(t1)
+		if bot_r > 0.001:
+			st.add_vertex(bot_c)
+			st.add_vertex(b1)
+			st.add_vertex(b0)
+
+
+func _commit_batches_to_mesh(batches: Dictionary) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	for mat in batches.keys():
+		var st: SurfaceTool = batches[mat]
+		st.generate_normals()
+		st.set_material(mat)
+		st.commit(mesh)
+	return mesh
+
+
 func _spawn_porsuk_bridges() -> int:
 	if _bridge_segments.is_empty():
 		return 0
@@ -2389,13 +2470,25 @@ func _spawn_porsuk_bridges() -> int:
 		Color(0.62, 0.44, 0.84), # Lila
 	]
 
-	var bridges_root := Node3D.new()
-	bridges_root.name = "PorsukKopruleri"
-	add_child(bridges_root)
+	var accent_mats: Array[StandardMaterial3D] = []
+	for col in bridge_palette:
+		var am := StandardMaterial3D.new()
+		am.albedo_color = col
+		am.roughness = 0.42
+		am.metallic = 0.35
+		am.emission_enabled = true
+		am.emission = col
+		am.emission_energy_multiplier = 1.8 if _golden_hour_enabled else 0.15
+		_moving_glow_mats.append(am)
+		accent_mats.append(am)
 
-	# Yakın segmentleri tek köprü grubunda birleştir (renk sırası düzenli olsun)
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = Color(0.95, 0.95, 0.96)
+	trim_mat.roughness = 0.55
+
+	var batches: Dictionary = {}
 	var group_centers: Array[Vector2] = []
-	var group_colors: Array[Color] = []
+	var group_mat_ids: Array[int] = []
 	var created := 0
 
 	for seg in _bridge_segments:
@@ -2416,85 +2509,35 @@ func _spawn_porsuk_bridges() -> int:
 		if color_idx == -1:
 			color_idx = group_centers.size()
 			group_centers.append(mid)
-			group_colors.append(bridge_palette[color_idx % bridge_palette.size()])
+			group_mat_ids.append(color_idx % accent_mats.size())
 
-		var accent_col := group_colors[color_idx]
+		var accent_mat := accent_mats[group_mat_ids[color_idx]]
 		var half_w := clampf(float(seg.get("half_w", 2.6)) - 0.5, 1.5, 4.8)
 		var dir := (b - a) / seg_len
 		var yaw := atan2(-dir.y, dir.x)
+		var base_xf := Transform3D(Basis(Vector3.UP, yaw), Vector3(mid.x, 0.08, mid.y))
 
-		var bridge_node := Node3D.new()
-		bridge_node.position = Vector3(mid.x, 0.08, mid.y)
-		bridge_node.rotation.y = yaw
-		bridges_root.add_child(bridge_node)
-
-		var accent_mat := StandardMaterial3D.new()
-		accent_mat.albedo_color = accent_col
-		accent_mat.roughness = 0.42
-		accent_mat.metallic = 0.35
-		accent_mat.emission_enabled = true
-		accent_mat.emission = accent_col
-		accent_mat.emission_energy_multiplier = 1.8 if _golden_hour_enabled else 0.15
-		_moving_glow_mats.append(accent_mat)
-
-		var trim_mat := StandardMaterial3D.new()
-		trim_mat.albedo_color = Color(0.95, 0.95, 0.96)
-		trim_mat.roughness = 0.55
-
-		# İki yanda renkli korkuluk + hafif kemerli üst yay kirişleri
 		var arch_span := minf(seg_len, 22.0)
+		var arch_h := 1.45
+		var seg_w := arch_span * 0.34
+		var rib_size := Vector3(seg_w, 0.18, 0.18)
+
 		for side: float in [-1.0, 1.0]:
 			var z_off := half_w * side
-
-			# Alt ve üst korkuluk bandı
-			var rail := MeshInstance3D.new()
-			var rail_box := BoxMesh.new()
-			rail_box.size = Vector3(arch_span, 0.95, 0.16)
-			rail.mesh = rail_box
-			rail.material_override = accent_mat
-			rail.position = Vector3(0.0, 0.48, z_off)
-			rail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			bridge_node.add_child(rail)
-
-			# Beyaz üst trabzan çizgisi
-			var cap := MeshInstance3D.new()
-			var cap_box := BoxMesh.new()
-			cap_box.size = Vector3(arch_span + 0.1, 0.10, 0.22)
-			cap.mesh = cap_box
-			cap.material_override = trim_mat
-			cap.position = Vector3(0.0, 0.98, z_off)
-			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			bridge_node.add_child(cap)
-
-			# Hafif kemer (3 parçalı kırık kemer kirişi)
-			var arch_h := 1.45
-			var seg_w := arch_span * 0.34
-			var left_rib := MeshInstance3D.new()
-			var rib_box := BoxMesh.new()
-			rib_box.size = Vector3(seg_w, 0.18, 0.18)
-			left_rib.mesh = rib_box
-			left_rib.material_override = accent_mat
-			left_rib.position = Vector3(-arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)
-			left_rib.rotation.z = deg_to_rad(22.0)
-			left_rib.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			bridge_node.add_child(left_rib)
-
-			var top_rib := MeshInstance3D.new()
-			top_rib.mesh = rib_box
-			top_rib.material_override = accent_mat
-			top_rib.position = Vector3(0.0, 1.05 + arch_h * 0.72, z_off)
-			top_rib.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			bridge_node.add_child(top_rib)
-
-			var right_rib := MeshInstance3D.new()
-			right_rib.mesh = rib_box
-			right_rib.material_override = accent_mat
-			right_rib.position = Vector3(arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)
-			right_rib.rotation.z = deg_to_rad(-22.0)
-			right_rib.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			bridge_node.add_child(right_rib)
+			_batch_box(batches, accent_mat, Vector3(arch_span, 0.95, 0.16), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.48, z_off)))
+			_batch_box(batches, trim_mat, Vector3(arch_span + 0.1, 0.10, 0.22), base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.98, z_off)))
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(22.0)), Vector3(-arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)))
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 1.05 + arch_h * 0.72, z_off)))
+			_batch_box(batches, accent_mat, rib_size, base_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-22.0)), Vector3(arch_span * 0.28, 1.05 + arch_h * 0.35, z_off)))
 
 		created += 1
+
+	if created > 0:
+		var bridges_mi := MeshInstance3D.new()
+		bridges_mi.name = "PorsukKopruleri"
+		bridges_mi.mesh = _commit_batches_to_mesh(batches)
+		bridges_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(bridges_mi)
 
 	return created
 
@@ -2635,15 +2678,9 @@ func _try_instantiate_estram_glb() -> Node3D:
 	return wrapper
 
 
-func _create_estram_node(tram_name: String) -> Node3D:
-	var root := Node3D.new()
-	root.name = tram_name
-
-	# res://assets/vehicles/estram.glb varsa otomatik kullan
-	var custom_glb := _try_instantiate_estram_glb()
-	if custom_glb != null:
-		root.add_child(custom_glb)
-		return root
+func _get_or_create_shared_estram_mesh() -> ArrayMesh:
+	if _shared_estram_mesh != null:
+		return _shared_estram_mesh
 
 	var white_mat := StandardMaterial3D.new()
 	white_mat.albedo_color = Color(0.95, 0.96, 0.97)
@@ -2683,43 +2720,57 @@ func _create_estram_node(tram_name: String) -> Node3D:
 	headlight_mat.emission_energy_multiplier = 3.4 if _golden_hour_enabled else 1.8
 	_moving_glow_mats.append(headlight_mat)
 
-	# 3 körüklü Estram vagonu (toplam ~16.6 m, yerel +Z hareket yönü)
+	var batches: Dictionary = {}
+
+	# 3 körüklü Estram vagonu tek çok-yüzeyli ArrayMesh içinde
 	for car_z: float in [-5.4, 0.0, 5.4]:
 		var car_len := 4.8 if absf(car_z) > 1.0 else 4.2
-		_add_tram_box(root, Vector3(2.28, 2.52, car_len), Vector3(0.0, 1.62, car_z), white_mat)
-		_add_tram_box(root, Vector3(2.34, 0.62, car_len + 0.04), Vector3(0.0, 0.72, car_z), red_mat)
-		_add_tram_box(root, Vector3(2.36, 0.16, car_len + 0.06), Vector3(0.0, 1.12, car_z), orange_mat)
-		# Koyu panoramik yolcu camı + dikey beyaz direkler
-		_add_tram_box(root, Vector3(2.34, 1.04, car_len - 0.36), Vector3(0.0, 1.92, car_z), glass_mat)
+		_batch_box(batches, white_mat, Vector3(2.28, 2.52, car_len), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.62, car_z)))
+		_batch_box(batches, red_mat, Vector3(2.34, 0.62, car_len + 0.04), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.72, car_z)))
+		_batch_box(batches, orange_mat, Vector3(2.36, 0.16, car_len + 0.06), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.12, car_z)))
+		_batch_box(batches, glass_mat, Vector3(2.34, 1.04, car_len - 0.36), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.92, car_z)))
 		for pillar_off: float in [-1.2, 0.0, 1.2]:
-			_add_tram_box(root, Vector3(2.36, 1.06, 0.14), Vector3(0.0, 1.92, car_z + pillar_off), white_mat)
-		# Alt şasi ve tavan klima ünitesi
-		_add_tram_box(root, Vector3(1.86, 0.36, car_len - 0.6), Vector3(0.0, 0.22, car_z), dark_mat)
-		_add_tram_box(root, Vector3(1.55, 0.20, car_len * 0.55), Vector3(0.0, 2.98, car_z), white_mat)
+			_batch_box(batches, white_mat, Vector3(2.36, 1.06, 0.14), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.92, car_z + pillar_off)))
+		_batch_box(batches, dark_mat, Vector3(1.86, 0.36, car_len - 0.6), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.22, car_z)))
+		_batch_box(batches, white_mat, Vector3(1.55, 0.20, car_len * 0.55), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.98, car_z)))
 
-	# 2 körük bağlantısı
 	for jz: float in [-2.55, 2.55]:
-		_add_tram_box(root, Vector3(2.06, 2.38, 0.88), Vector3(0.0, 1.56, jz), dark_mat)
+		_batch_box(batches, dark_mat, Vector3(2.06, 2.38, 0.88), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.56, jz)))
 
-	# Orta vagon üstünde gerçekçi açılı elmas pantograf (elektrik kolu)
-	_add_tram_box(root, Vector3(1.10, 0.12, 1.10), Vector3(0.0, 3.12, 0.0), dark_mat)
-	var arm1 := _add_tram_box(root, Vector3(0.08, 0.08, 1.35), Vector3(0.0, 3.55, -0.35), dark_mat)
-	arm1.rotation.x = deg_to_rad(-34.0)
-	var arm2 := _add_tram_box(root, Vector3(0.08, 0.08, 1.35), Vector3(0.0, 3.55, 0.35), dark_mat)
-	arm2.rotation.x = deg_to_rad(34.0)
-	_add_tram_box(root, Vector3(1.55, 0.06, 0.14), Vector3(0.0, 3.96, 0.0), dark_mat)
+	# Orta vagon üstünde açılı elmas pantograf
+	_batch_box(batches, dark_mat, Vector3(1.10, 0.12, 1.10), Transform3D(Basis.IDENTITY, Vector3(0.0, 3.12, 0.0)))
+	_batch_box(batches, dark_mat, Vector3(0.08, 0.08, 1.35), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-34.0)), Vector3(0.0, 3.55, -0.35)))
+	_batch_box(batches, dark_mat, Vector3(0.08, 0.08, 1.35), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(34.0)), Vector3(0.0, 3.55, 0.35)))
+	_batch_box(batches, dark_mat, Vector3(1.55, 0.06, 0.14), Transform3D(Basis.IDENTITY, Vector3(0.0, 3.96, 0.0)))
 
-	# Eğimli aerodinamik ön ve arka kokpit camları + LED hat tabelası + farlar
+	# Eğimli ön/arka kokpit camları + LED hat tabelası + farlar
 	for end_sign: float in [1.0, -1.0]:
 		var nose_z := end_sign * 7.85
-		var nose_lower := _add_tram_box(root, Vector3(2.24, 0.92, 0.58), Vector3(0.0, 0.84, nose_z), red_mat)
-		nose_lower.rotation.x = deg_to_rad(end_sign * 10.0)
-		var nose_glass := _add_tram_box(root, Vector3(2.14, 1.24, 0.16), Vector3(0.0, 1.90, nose_z + end_sign * 0.08), glass_mat)
-		nose_glass.rotation.x = deg_to_rad(-end_sign * 18.0)
-		_add_tram_box(root, Vector3(1.24, 0.20, 0.10), Vector3(0.0, 2.58, nose_z - end_sign * 0.06), led_mat)
+		_batch_box(batches, red_mat, Vector3(2.24, 0.92, 0.58), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(end_sign * 10.0)), Vector3(0.0, 0.84, nose_z)))
+		_batch_box(batches, glass_mat, Vector3(2.14, 1.24, 0.16), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-end_sign * 18.0)), Vector3(0.0, 1.90, nose_z + end_sign * 0.08)))
+		_batch_box(batches, led_mat, Vector3(1.24, 0.20, 0.10), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.58, nose_z - end_sign * 0.06)))
 		for lx: float in [-0.72, 0.72]:
-			_add_tram_box(root, Vector3(0.32, 0.20, 0.10), Vector3(lx, 0.86, nose_z + end_sign * 0.28), headlight_mat)
+			_batch_box(batches, headlight_mat, Vector3(0.32, 0.20, 0.10), Transform3D(Basis.IDENTITY, Vector3(lx, 0.86, nose_z + end_sign * 0.28)))
 
+	_shared_estram_mesh = _commit_batches_to_mesh(batches)
+	return _shared_estram_mesh
+
+
+func _create_estram_node(tram_name: String) -> Node3D:
+	var root := Node3D.new()
+	root.name = tram_name
+
+	# res://assets/vehicles/estram.glb varsa otomatik kullan
+	var custom_glb := _try_instantiate_estram_glb()
+	if custom_glb != null:
+		root.add_child(custom_glb)
+		return root
+
+	var mi := MeshInstance3D.new()
+	mi.name = "EstramMesh"
+	mi.mesh = _get_or_create_shared_estram_mesh()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
 	return root
 
 
@@ -2811,41 +2862,17 @@ func _create_esbot_node() -> Node3D:
 	cabin_glass.emission_energy_multiplier = 3.2 if _golden_hour_enabled else 1.25
 	_moving_glow_mats.append(cabin_glass)
 
-	var hull := MeshInstance3D.new()
-	var hull_box := BoxMesh.new()
-	hull_box.size = Vector3(2.2, 0.62, 6.4)
-	hull.mesh = hull_box
-	hull.material_override = hull_mat
-	hull.position = Vector3(0.0, 0.32, 0.0)
-	hull.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(hull)
+	var batches: Dictionary = {}
+	_batch_box(batches, hull_mat, Vector3(2.2, 0.62, 6.4), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.32, 0.0)))
+	_batch_box(batches, blue_mat, Vector3(2.28, 0.22, 6.46), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.48, 0.0)))
+	_batch_box(batches, cabin_glass, Vector3(1.88, 0.92, 4.3), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.06, -0.15)))
+	_batch_box(batches, hull_mat, Vector3(2.04, 0.14, 4.8), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.58, -0.1)))
 
-	var stripe := MeshInstance3D.new()
-	var stripe_box := BoxMesh.new()
-	stripe_box.size = Vector3(2.28, 0.22, 6.46)
-	stripe.mesh = stripe_box
-	stripe.material_override = blue_mat
-	stripe.position = Vector3(0.0, 0.48, 0.0)
-	stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(stripe)
-
-	var cabin := MeshInstance3D.new()
-	var cabin_box := BoxMesh.new()
-	cabin_box.size = Vector3(1.88, 0.92, 4.3)
-	cabin.mesh = cabin_box
-	cabin.material_override = cabin_glass
-	cabin.position = Vector3(0.0, 1.06, -0.15)
-	cabin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(cabin)
-
-	var roof := MeshInstance3D.new()
-	var roof_box := BoxMesh.new()
-	roof_box.size = Vector3(2.04, 0.14, 4.8)
-	roof.mesh = roof_box
-	roof.material_override = hull_mat
-	roof.position = Vector3(0.0, 1.58, -0.1)
-	roof.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(roof)
+	var mi := MeshInstance3D.new()
+	mi.name = "EsbotMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
 
 	var lbl := Label3D.new()
 	lbl.text = "Nasrettin Hoca"
@@ -2856,6 +2883,7 @@ func _create_esbot_node() -> Node3D:
 	lbl.outline_size = 10
 	lbl.modulate = Color(0.92, 0.98, 1.0)
 	lbl.outline_modulate = Color(0.06, 0.20, 0.34)
+	lbl.visibility_range_end = 85.0
 	root.add_child(lbl)
 
 	return root
@@ -2934,25 +2962,27 @@ func _create_gondola_node() -> Node3D:
 	lantern_mat.emission_energy_multiplier = 3.5 if _golden_hour_enabled else 1.5
 	_moving_glow_mats.append(lantern_mat)
 
-	# Gövde, kalkık altın burun/kıç, kadife oturaklar
-	_add_tram_box(root, Vector3(1.18, 0.44, 4.8), Vector3(0.0, 0.22, 0.0), dark_wood)
-	var prow := _add_tram_box(root, Vector3(0.28, 0.92, 0.45), Vector3(0.0, 0.66, 2.38), gold)
-	prow.rotation.x = deg_to_rad(20.0)
-	var stern := _add_tram_box(root, Vector3(0.32, 0.68, 0.40), Vector3(0.0, 0.56, -2.32), dark_wood)
-	stern.rotation.x = deg_to_rad(-18.0)
-	_add_tram_box(root, Vector3(0.90, 0.34, 1.55), Vector3(0.0, 0.48, -0.15), velvet)
+	var batches: Dictionary = {}
+	_batch_box(batches, dark_wood, Vector3(1.18, 0.44, 4.8), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.22, 0.0)))
+	_batch_box(batches, gold, Vector3(0.28, 0.92, 0.45), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(20.0)), Vector3(0.0, 0.66, 2.38)))
+	_batch_box(batches, dark_wood, Vector3(0.32, 0.68, 0.40), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-18.0)), Vector3(0.0, 0.56, -2.32)))
+	_batch_box(batches, velvet, Vector3(0.90, 0.34, 1.55), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.48, -0.15)))
 
-	# Kırmızı-beyaz çizgili şık Eskişehir Gondol tentesi + 4 altın direk
 	for px: float in [-0.50, 0.50]:
 		for pz: float in [-0.95, 0.65]:
-			_add_tram_box(root, Vector3(0.05, 1.25, 0.05), Vector3(px, 1.05, pz), gold)
+			_batch_box(batches, gold, Vector3(0.05, 1.25, 0.05), Transform3D(Basis.IDENTITY, Vector3(px, 1.05, pz)))
 	for si in range(5):
 		var z_slat := -0.85 + float(si) * 0.35
-		_add_tram_box(root, Vector3(1.22, 0.08, 0.35), Vector3(0.0, 1.68, z_slat), velvet if (si % 2 == 0) else white_tente)
+		_batch_box(batches, velvet if (si % 2 == 0) else white_tente, Vector3(1.22, 0.08, 0.35), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.68, z_slat)))
 
-	# Baş ve tente sıcak fenerleri
-	_add_tram_box(root, Vector3(0.18, 0.24, 0.18), Vector3(0.0, 0.96, 2.02), lantern_mat)
-	_add_tram_box(root, Vector3(0.16, 0.20, 0.16), Vector3(0.0, 1.54, 0.72), lantern_mat)
+	_batch_box(batches, lantern_mat, Vector3(0.18, 0.24, 0.18), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.96, 2.02)))
+	_batch_box(batches, lantern_mat, Vector3(0.16, 0.20, 0.16), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.54, 0.72)))
+
+	var mi := MeshInstance3D.new()
+	mi.name = "GondolMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
 
 	return root
 
@@ -3081,36 +3111,27 @@ func _create_landmark_sign(parent: Node3D, title: String, pos_xz: Vector2, heigh
 	holder.position = Vector3(pos_xz.x, height_y, pos_xz.y)
 	parent.add_child(holder)
 
-	# İnce destek direği (zemin veya çatıdan tabelaya)
-	var post := MeshInstance3D.new()
-	var post_box := BoxMesh.new()
-	post_box.size = Vector3(0.22, 2.8, 0.22)
-	post.mesh = post_box
-	var post_mat := StandardMaterial3D.new()
-	post_mat.albedo_color = Color(0.14, 0.16, 0.19)
-	post_mat.roughness = 0.5
-	post.material_override = post_mat
-	post.position = Vector3(0.0, -1.6, 0.0)
-	post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	holder.add_child(post)
+	if _landmark_post_mat == null:
+		_landmark_post_mat = StandardMaterial3D.new()
+		_landmark_post_mat.albedo_color = Color(0.14, 0.16, 0.19)
+		_landmark_post_mat.roughness = 0.5
 
-	# Hafif ışıklı tabela çerçeve çubuğu
-	var bar := MeshInstance3D.new()
-	var bar_box := BoxMesh.new()
-	bar_box.size = Vector3(3.6, 0.14, 0.24)
-	bar.mesh = bar_box
 	var glow_mat := StandardMaterial3D.new()
 	glow_mat.albedo_color = accent
 	glow_mat.emission_enabled = true
 	glow_mat.emission = accent
 	glow_mat.emission_energy_multiplier = 2.4 if _golden_hour_enabled else 1.4
 	_moving_glow_mats.append(glow_mat)
-	bar.material_override = glow_mat
-	bar.position = Vector3(0.0, -0.35, 0.0)
-	bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	holder.add_child(bar)
 
-	# Okunaklı ışıklı 3D tabela yazısı
+	var batches: Dictionary = {}
+	_batch_box(batches, _landmark_post_mat, Vector3(0.22, 2.8, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, -1.6, 0.0)))
+	_batch_box(batches, glow_mat, Vector3(3.6, 0.14, 0.24), Transform3D(Basis.IDENTITY, Vector3(0.0, -0.35, 0.0)))
+
+	var mi := MeshInstance3D.new()
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(mi)
+
 	var lbl := Label3D.new()
 	lbl.text = title
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -3121,6 +3142,7 @@ func _create_landmark_sign(parent: Node3D, title: String, pos_xz: Vector2, heigh
 	lbl.modulate = Color(1.0, 0.99, 0.94)
 	lbl.outline_modulate = accent.darkened(0.55)
 	lbl.shaded = false
+	lbl.visibility_range_end = 260.0
 	holder.add_child(lbl)
 
 
@@ -3131,67 +3153,44 @@ func _create_cafe_awning(parent: Node3D, node_name: String, label_text: String, 
 	cafe.rotation.y = yaw
 	parent.add_child(cafe)
 
-	var post_mat := StandardMaterial3D.new()
-	post_mat.albedo_color = Color(0.15, 0.26, 0.24)
-	post_mat.roughness = 0.55
+	if _cafe_post_mat == null:
+		_cafe_post_mat = StandardMaterial3D.new()
+		_cafe_post_mat.albedo_color = Color(0.15, 0.26, 0.24)
+		_cafe_post_mat.roughness = 0.55
+	if _cafe_cream_mat == null:
+		_cafe_cream_mat = StandardMaterial3D.new()
+		_cafe_cream_mat.albedo_color = Color(0.97, 0.94, 0.88)
+		_cafe_cream_mat.roughness = 0.82
+	if _cafe_glow_mat == null:
+		_cafe_glow_mat = StandardMaterial3D.new()
+		_cafe_glow_mat.albedo_color = Color(1.0, 0.90, 0.68)
+		_cafe_glow_mat.emission_enabled = true
+		_cafe_glow_mat.emission = Color(1.0, 0.76, 0.36)
+		_cafe_glow_mat.emission_energy_multiplier = 3.2 if _golden_hour_enabled else 1.35
+		_moving_glow_mats.append(_cafe_glow_mat)
 
 	var stripe_mat := StandardMaterial3D.new()
 	stripe_mat.albedo_color = stripe_color
 	stripe_mat.roughness = 0.78
 
-	var cream_mat := StandardMaterial3D.new()
-	cream_mat.albedo_color = Color(0.97, 0.94, 0.88)
-	cream_mat.roughness = 0.82
-
-	var warm_glow := StandardMaterial3D.new()
-	warm_glow.albedo_color = Color(1.0, 0.90, 0.68)
-	warm_glow.emission_enabled = true
-	warm_glow.emission = Color(1.0, 0.76, 0.36)
-	warm_glow.emission_energy_multiplier = 3.2 if _golden_hour_enabled else 1.35
-	_moving_glow_mats.append(warm_glow)
-
-	# 4 köşe tente direği
+	var batches: Dictionary = {}
 	for px: float in [-1.65, 1.65]:
 		for pz: float in [-1.05, 1.05]:
-			var pole := MeshInstance3D.new()
-			var pbox := BoxMesh.new()
-			pbox.size = Vector3(0.10, 2.55, 0.10)
-			pole.mesh = pbox
-			pole.material_override = post_mat
-			pole.position = Vector3(px, 1.275, pz)
-			pole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			cafe.add_child(pole)
+			_batch_box(batches, _cafe_post_mat, Vector3(0.10, 2.55, 0.10), Transform3D(Basis.IDENTITY, Vector3(px, 1.275, pz)))
 
-	# Çizgili kafe / çiğbörekçi tentesi (5 alternatif şerit)
+	var slat_basis := Basis(Vector3.RIGHT, deg_to_rad(10.0))
 	for s_idx in range(5):
-		var slat := MeshInstance3D.new()
-		var sbox := BoxMesh.new()
-		sbox.size = Vector3(0.72, 0.10, 2.45)
-		slat.mesh = sbox
-		slat.material_override = stripe_mat if (s_idx % 2 == 0) else cream_mat
-		slat.position = Vector3(-1.44 + float(s_idx) * 0.72, 2.60, 0.0)
-		slat.rotation.x = deg_to_rad(10.0)
-		slat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		cafe.add_child(slat)
+		var mat_s: Material = stripe_mat if (s_idx % 2 == 0) else _cafe_cream_mat
+		_batch_box(batches, mat_s, Vector3(0.72, 0.10, 2.45), Transform3D(slat_basis, Vector3(-1.44 + float(s_idx) * 0.72, 2.60, 0.0)))
 
-	# Altında sıcak ışıklı şerit lamba + servis tezgahı
-	var bulb_strip := MeshInstance3D.new()
-	var bbox := BoxMesh.new()
-	bbox.size = Vector3(3.1, 0.10, 0.14)
-	bulb_strip.mesh = bbox
-	bulb_strip.material_override = warm_glow
-	bulb_strip.position = Vector3(0.0, 2.38, 0.95)
-	bulb_strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	cafe.add_child(bulb_strip)
+	_batch_box(batches, _cafe_glow_mat, Vector3(3.1, 0.10, 0.14), Transform3D(Basis.IDENTITY, Vector3(0.0, 2.38, 0.95)))
+	_batch_box(batches, _cafe_cream_mat, Vector3(2.4, 0.95, 0.65), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.475, -0.55)))
 
-	var counter := MeshInstance3D.new()
-	var cbox := BoxMesh.new()
-	cbox.size = Vector3(2.4, 0.95, 0.65)
-	counter.mesh = cbox
-	counter.material_override = cream_mat
-	counter.position = Vector3(0.0, 0.475, -0.55)
-	counter.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	cafe.add_child(counter)
+	var mi := MeshInstance3D.new()
+	mi.name = "CafeAwningMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cafe.add_child(mi)
 
 	var lbl := Label3D.new()
 	lbl.text = label_text
@@ -3203,6 +3202,7 @@ func _create_cafe_awning(parent: Node3D, node_name: String, label_text: String, 
 	lbl.modulate = Color(1.0, 0.96, 0.86)
 	lbl.outline_modulate = Color(0.18, 0.12, 0.08)
 	lbl.shaded = false
+	lbl.visibility_range_end = 85.0
 	cafe.add_child(lbl)
 
 
@@ -3213,7 +3213,7 @@ func _build_espark_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> 
 	parent.add_child(espark)
 
 	var anthracite_mat := StandardMaterial3D.new()
-	anthracite_mat.albedo_color = Color(0.16, 0.18, 0.21) # Koyu gri/antrasit modern metal üst cephe
+	anthracite_mat.albedo_color = Color(0.16, 0.18, 0.21)
 	anthracite_mat.roughness = 0.36
 	anthracite_mat.metallic = 0.62
 
@@ -3268,26 +3268,75 @@ func _build_espark_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> 
 	plaza_stripe.roughness = 0.92
 	plaza_stripe.metallic_specular = 0.05
 
+	var orange_dot := StandardMaterial3D.new()
+	orange_dot.albedo_color = Color(1.0, 0.46, 0.08)
+	orange_dot.emission_enabled = true
+	orange_dot.emission = Color(1.0, 0.44, 0.06)
+	orange_dot.emission_energy_multiplier = 2.6 if _golden_hour_enabled else 1.5
+	_moving_glow_mats.append(orange_dot)
+
+	var terrace_glass := StandardMaterial3D.new()
+	terrace_glass.albedo_color = Color(0.68, 0.80, 0.88, 0.28)
+	terrace_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	terrace_glass.roughness = 0.16
+
 	var h := clampf(height_m, 13.5, 17.5)
+	var batches: Dictionary = {}
 
 	# Çizgili taş ön meydan
-	_add_tram_box(espark, Vector3(42.0, 0.06, 26.0), Vector3(0.0, Y_FOOTWAY_BASE + 0.014, 24.0), plaza_light)
+	_batch_box(batches, plaza_light, Vector3(42.0, 0.06, 26.0), Transform3D(Basis.IDENTITY, Vector3(0.0, Y_FOOTWAY_BASE + 0.014, 24.0)))
 	for sz: float in [14.0, 18.0, 22.0, 26.0, 30.0, 34.0]:
-		_add_tram_box(espark, Vector3(41.6, 0.065, 0.9), Vector3(0.0, Y_FOOTWAY_BASE + 0.017, sz), plaza_stripe)
+		_batch_box(batches, plaza_stripe, Vector3(41.6, 0.065, 0.9), Transform3D(Basis.IDENTITY, Vector3(0.0, Y_FOOTWAY_BASE + 0.017, sz)))
 
-	# Koyu gri/antrasit modern metal üst cephe kütlesi
-	_add_tram_box(espark, Vector3(32.0, h - 6.8, 13.5), Vector3(0.0, 6.8 + (h - 6.8) * 0.5, 4.0), anthracite_mat)
-	# İki katlı geniş cam vitrin (alt cephe)
-	_add_tram_box(espark, Vector3(31.2, 6.8, 12.8), Vector3(0.0, 3.4, 4.2), dark_glass_mat)
+	# Koyu antrasit üst cephe + 2 katlı geniş cam vitrin + siyah dikmeler
+	_batch_box(batches, anthracite_mat, Vector3(32.0, h - 6.8, 13.5), Transform3D(Basis.IDENTITY, Vector3(0.0, 6.8 + (h - 6.8) * 0.5, 4.0)))
+	_batch_box(batches, dark_glass_mat, Vector3(31.2, 6.8, 12.8), Transform3D(Basis.IDENTITY, Vector3(0.0, 3.4, 4.2)))
 	for mx: float in [-14.0, -7.0, 0.0, 7.0, 14.0]:
-		_add_tram_box(espark, Vector3(0.32, 6.9, 0.35), Vector3(mx, 3.45, 10.65), black_frame)
+		_batch_box(batches, black_frame, Vector3(0.32, 6.9, 0.35), Transform3D(Basis.IDENTITY, Vector3(mx, 3.45, 10.65)))
 
-	# Cephe boyunca uzanan parlak pembe/magenta neon ışık şeridi + mor-pembe ışıklı cam bant
-	_add_tram_box(espark, Vector3(32.5, 0.36, 0.36), Vector3(0.0, 7.25, 10.82), magenta_neon)
-	_add_tram_box(espark, Vector3(32.3, 1.85, 0.24), Vector3(0.0, 8.45, 10.78), purple_glass)
-	_add_tram_box(espark, Vector3(32.5, 0.26, 0.34), Vector3(0.0, 9.52, 10.82), magenta_neon)
+	# Parlak pembe/magenta neon ışık şeridi + mor-pembe ışıklı cam bant
+	_batch_box(batches, magenta_neon, Vector3(32.5, 0.36, 0.36), Transform3D(Basis.IDENTITY, Vector3(0.0, 7.25, 10.82)))
+	_batch_box(batches, purple_glass, Vector3(32.3, 1.85, 0.24), Transform3D(Basis.IDENTITY, Vector3(0.0, 8.45, 10.78)))
+	_batch_box(batches, magenta_neon, Vector3(32.5, 0.26, 0.34), Transform3D(Basis.IDENTITY, Vector3(0.0, 9.52, 10.82)))
 
-	# Sol üstte okunabilir beyaz-turuncu "espark" logosu
+	# Sol üst turuncu logo noktası + sağ üst renkli AVM marka tabelaları
+	_batch_box(batches, orange_dot, Vector3(1.1, 1.1, 0.25), Transform3D(Basis.IDENTITY, Vector3(-14.6, h - 1.9, 10.85)))
+	var brand_colors: Array[Color] = [
+		Color(0.92, 0.16, 0.18),
+		Color(0.98, 0.50, 0.10),
+		Color(0.98, 0.80, 0.14),
+	]
+	for bi in range(brand_colors.size()):
+		var bmat := StandardMaterial3D.new()
+		bmat.albedo_color = brand_colors[bi]
+		bmat.emission_enabled = true
+		bmat.emission = brand_colors[bi]
+		bmat.emission_energy_multiplier = 2.6 if _golden_hour_enabled else 1.3
+		_moving_glow_mats.append(bmat)
+		_batch_box(batches, bmat, Vector3(3.4, 1.45, 0.28), Transform3D(Basis.IDENTITY, Vector3(4.5 + float(bi) * 4.2, h - 1.9, 10.85)))
+
+	# İki büyük yuvarlak sütunlu, sıcak spotlu geniş giriş saçağı
+	_batch_box(batches, anthracite_mat, Vector3(15.2, 0.46, 5.8), Transform3D(Basis.IDENTITY, Vector3(0.0, 4.75, 13.5)))
+	_batch_box(batches, magenta_neon, Vector3(15.3, 0.14, 0.18), Transform3D(Basis.IDENTITY, Vector3(0.0, 4.98, 16.42)))
+	for sx: float in [-5.4, 5.4]:
+		_batch_cylinder(batches, column_mat, 0.48, 0.52, 4.65, 14, Transform3D(Basis.IDENTITY, Vector3(sx, 2.325, 15.6)))
+	for lx: float in [-4.5, -1.5, 1.5, 4.5]:
+		_batch_box(batches, warm_spot, Vector3(0.45, 0.08, 0.45), Transform3D(Basis.IDENTITY, Vector3(lx, 4.49, 14.2)))
+
+	# Siyah çerçeveli camlı açık hava kafe terası
+	for tx: float in [-11.5, 11.5]:
+		_batch_box(batches, black_frame, Vector3(7.2, 0.10, 4.4), Transform3D(Basis.IDENTITY, Vector3(tx, 0.12, 13.8)))
+		_batch_box(batches, terrace_glass, Vector3(7.2, 1.05, 0.08), Transform3D(Basis.IDENTITY, Vector3(tx, 0.68, 16.0)))
+		_batch_box(batches, black_frame, Vector3(7.3, 0.08, 0.12), Transform3D(Basis.IDENTITY, Vector3(tx, 1.22, 16.0)))
+		_batch_box(batches, terrace_glass, Vector3(0.08, 1.05, 4.4), Transform3D(Basis.IDENTITY, Vector3(tx - 3.6, 0.68, 13.8)))
+		_batch_box(batches, terrace_glass, Vector3(0.08, 1.05, 4.4), Transform3D(Basis.IDENTITY, Vector3(tx + 3.6, 0.68, 13.8)))
+
+	var espark_mi := MeshInstance3D.new()
+	espark_mi.name = "EsparkMesh"
+	espark_mi.mesh = _commit_batches_to_mesh(batches)
+	espark_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	espark.add_child(espark_mi)
+
 	var espark_lbl := Label3D.new()
 	espark_lbl.text = "espark"
 	espark_lbl.position = Vector3(-9.6, h - 1.9, 10.95)
@@ -3297,58 +3346,5 @@ func _build_espark_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> 
 	espark_lbl.modulate = Color(1.0, 0.98, 0.95)
 	espark_lbl.outline_modulate = Color(0.96, 0.42, 0.08)
 	espark_lbl.shaded = false
+	espark_lbl.visibility_range_end = 260.0
 	espark.add_child(espark_lbl)
-
-	var orange_dot := StandardMaterial3D.new()
-	orange_dot.albedo_color = Color(1.0, 0.46, 0.08)
-	orange_dot.emission_enabled = true
-	orange_dot.emission = Color(1.0, 0.44, 0.06)
-	orange_dot.emission_energy_multiplier = 2.6 if _golden_hour_enabled else 1.5
-	_moving_glow_mats.append(orange_dot)
-	_add_tram_box(espark, Vector3(1.1, 1.1, 0.25), Vector3(-14.6, h - 1.9, 10.85), orange_dot)
-
-	# Sağ üstte renkli ışıklı AVM marka tabelaları (kırmızı / turuncu / sarı blok tabelalar)
-	var brand_colors: Array[Color] = [
-		Color(0.92, 0.16, 0.18), # Kırmızı marka
-		Color(0.98, 0.50, 0.10), # Turuncu marka
-		Color(0.98, 0.80, 0.14), # Sarı marka
-	]
-	for bi in range(brand_colors.size()):
-		var bmat := StandardMaterial3D.new()
-		bmat.albedo_color = brand_colors[bi]
-		bmat.emission_enabled = true
-		bmat.emission = brand_colors[bi]
-		bmat.emission_energy_multiplier = 2.6 if _golden_hour_enabled else 1.3
-		_moving_glow_mats.append(bmat)
-		_add_tram_box(espark, Vector3(3.4, 1.45, 0.28), Vector3(4.5 + float(bi) * 4.2, h - 1.9, 10.85), bmat)
-
-	# Girişin önünde iki büyük yuvarlak sütunlu, altı sıcak spot ışıklı geniş giriş saçağı
-	_add_tram_box(espark, Vector3(15.2, 0.46, 5.8), Vector3(0.0, 4.75, 13.5), anthracite_mat)
-	_add_tram_box(espark, Vector3(15.3, 0.14, 0.18), Vector3(0.0, 4.98, 16.42), magenta_neon)
-	for sx: float in [-5.4, 5.4]:
-		var col_mesh := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.48
-		cyl.bottom_radius = 0.52
-		cyl.height = 4.65
-		cyl.radial_segments = 14
-		col_mesh.mesh = cyl
-		col_mesh.material_override = column_mat
-		col_mesh.position = Vector3(sx, 2.325, 15.6)
-		col_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		espark.add_child(col_mesh)
-	# Saçak altı sıcak spot ışıkları (emissive diskler)
-	for lx: float in [-4.5, -1.5, 1.5, 4.5]:
-		_add_tram_box(espark, Vector3(0.45, 0.08, 0.45), Vector3(lx, 4.49, 14.2), warm_spot)
-
-	# Girişin hemen önünde siyah çerçeveli camlı açık hava kafe terası
-	var terrace_glass := StandardMaterial3D.new()
-	terrace_glass.albedo_color = Color(0.68, 0.80, 0.88, 0.28)
-	terrace_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	terrace_glass.roughness = 0.16
-	for tx: float in [-11.5, 11.5]:
-		_add_tram_box(espark, Vector3(7.2, 0.10, 4.4), Vector3(tx, 0.12, 13.8), black_frame)
-		_add_tram_box(espark, Vector3(7.2, 1.05, 0.08), Vector3(tx, 0.68, 16.0), terrace_glass)
-		_add_tram_box(espark, Vector3(7.3, 0.08, 0.12), Vector3(tx, 1.22, 16.0), black_frame)
-		_add_tram_box(espark, Vector3(0.08, 1.05, 4.4), Vector3(tx - 3.6, 0.68, 13.8), terrace_glass)
-		_add_tram_box(espark, Vector3(0.08, 1.05, 4.4), Vector3(tx + 3.6, 0.68, 13.8), terrace_glass)
