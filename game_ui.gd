@@ -38,6 +38,8 @@ enum WeatherMode {
 @onready var _world_env: WorldEnvironment = get_node_or_null("../WorldEnvironment") as WorldEnvironment
 
 var _is_big_map: bool = false
+var _is_map_collapsed: bool = false
+var _show_controls_help: bool = false
 var _graphics_mode: int = GraphicsMode.FAST
 var _time_mode: int = TimeOfDay.DAY
 var _weather_mode: int = WeatherMode.CLEAR
@@ -60,8 +62,14 @@ var _day_fog_color: Color = Color(0.74, 0.79, 0.84)
 
 # UI bileşenleri
 var _backdrop: ColorRect
+var _top_left: VBoxContainer
+var _top_btns: HBoxContainer
+var _info_panel: PanelContainer
+var _controls_label: Label
+var _help_button: Button
 var _map_panel: PanelContainer
 var _map_title_label: Label
+var _map_toggle_btn: Button
 var _map_canvas_holder: Control
 var _map_viewport: SubViewport
 var _map_texture_rect: TextureRect
@@ -116,8 +124,8 @@ func _ready() -> void:
 		if not existing.is_empty():
 			_on_city_data_ready(existing)
 
-	get_viewport().size_changed.connect(_layout_map_panel)
-	_layout_map_panel()
+	get_viewport().size_changed.connect(_layout_all_ui)
+	_layout_all_ui()
 	_update_street_hud()
 
 
@@ -263,6 +271,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif ke.physical_keycode == KEY_O:
 		if _touch_controls != null:
 			_touch_controls.visible = not _touch_controls.visible
+			_layout_all_ui()
 		get_viewport().set_input_as_handled()
 	elif ke.physical_keycode == KEY_G:
 		_cycle_graphics_profile()
@@ -293,7 +302,10 @@ func _on_mp_status_changed(status_text: String, is_conn: bool) -> void:
 		_mp_status_label.text = status_text
 		_mp_status_label.add_theme_color_override("font_color", Color(0.55, 0.96, 0.68) if is_conn else Color(1.0, 0.82, 0.52))
 	if _network_button != null:
-		_network_button.text = "🌐 Ağ: Bağlı" if is_conn else "🌐 Ağ / Oda"
+		if _is_compact_or_touch():
+			_network_button.text = "🌐 Bağlı" if is_conn else "🌐 Oda"
+		else:
+			_network_button.text = "🌐 Ağ: Bağlı" if is_conn else "🌐 Ağ / Oda"
 
 
 func _on_remote_world_changed(new_time: int, new_weather: int) -> void:
@@ -376,7 +388,10 @@ func _toggle_city_audio() -> void:
 	_city_audio.call("toggle_mute")
 	var muted: bool = bool(_city_audio.call("is_muted"))
 	if _audio_button != null:
-		_audio_button.text = "🔇 Ses [X]: Kapalı" if muted else "🔊 Ses [X]: Açık"
+		if _is_compact_or_touch():
+			_audio_button.text = "🔇" if muted else "🔊"
+		else:
+			_audio_button.text = "🔇 Ses [X]: Kapalı" if muted else "🔊 Ses [X]: Açık"
 
 
 func _sync_partner_cold_state() -> void:
@@ -582,7 +597,10 @@ func _apply_graphics_profile(mode: int) -> void:
 		_car.call("set_golden_hour_mode", is_sunset or is_night)
 
 	if _quality_button != null:
-		_quality_button.text = "Grafik [G]: Yüksek Kalite" if is_high else "Grafik [G]: Akıcı (GT 420M)"
+		if _is_compact_or_touch():
+			_quality_button.text = "Grafik: Yüksek" if is_high else "Grafik: Akıcı"
+		else:
+			_quality_button.text = "Grafik [G]: Yüksek Kalite" if is_high else "Grafik [G]: Akıcı (GT 420M)"
 	_update_env_status_label()
 
 
@@ -708,6 +726,92 @@ func _refresh_garage_list() -> void:
 		_garage_list.add_child(btn)
 
 
+# --- Mobil / Kompakt Ekran, Safe Area ve Duyarlı Yerleşim ---
+
+func _is_compact_or_touch() -> bool:
+	var vp := get_viewport().get_visible_rect().size
+	return DisplayServer.is_touchscreen_available() or vp.x < 900.0
+
+
+func _is_touch_active() -> bool:
+	return _touch_controls != null and _touch_controls.visible
+
+
+func _get_safe_insets() -> Dictionary:
+	var default_pad := 14.0
+	var left_pad := default_pad
+	var top_pad := default_pad
+	var right_pad := default_pad
+	var bottom_pad := default_pad
+
+	var vp := get_viewport().get_visible_rect().size
+	var safe_rect := DisplayServer.get_display_safe_area()
+	var screen_sz := DisplayServer.screen_get_size()
+	if safe_rect.size.x > 0 and safe_rect.size.y > 0 and screen_sz.x > 0 and screen_sz.y > 0 and vp.x > 0.0 and vp.y > 0.0:
+		var sx := vp.x / float(screen_sz.x)
+		var sy := vp.y / float(screen_sz.y)
+		var l := float(maxi(0, safe_rect.position.x)) * sx
+		var t := float(maxi(0, safe_rect.position.y)) * sy
+		var r := float(maxi(0, screen_sz.x - (safe_rect.position.x + safe_rect.size.x))) * sx
+		var b := float(maxi(0, screen_sz.y - (safe_rect.position.y + safe_rect.size.y))) * sy
+		left_pad = clampf(maxf(default_pad, l + 6.0), default_pad, 64.0)
+		top_pad = clampf(maxf(default_pad, t + 6.0), default_pad, 64.0)
+		right_pad = clampf(maxf(default_pad, r + 6.0), default_pad, 64.0)
+		bottom_pad = clampf(maxf(default_pad, b + 6.0), default_pad, 56.0)
+	return {
+		"left": left_pad,
+		"top": top_pad,
+		"right": right_pad,
+		"bottom": bottom_pad,
+	}
+
+
+func _toggle_controls_help() -> void:
+	_show_controls_help = not _show_controls_help
+	_update_controls_help_visibility()
+
+
+func _update_controls_help_visibility() -> void:
+	var compact := _is_compact_or_touch()
+	if _help_button != null:
+		_help_button.visible = not compact
+		_help_button.text = "[✕] Tuşlar" if _show_controls_help else "[?] Tuşlar"
+	if _controls_label != null:
+		_controls_label.visible = (not compact) and _show_controls_help
+
+
+func _update_top_button_labels() -> void:
+	var compact := _is_compact_or_touch()
+	var is_high := (_graphics_mode == GraphicsMode.HIGH)
+	if _quality_button != null:
+		if compact:
+			_quality_button.text = "Grafik: Yüksek" if is_high else "Grafik: Akıcı"
+		else:
+			_quality_button.text = "Grafik [G]: Yüksek Kalite" if is_high else "Grafik [G]: Akıcı (GT 420M)"
+	if _audio_button != null:
+		var muted := false
+		if _city_audio != null and _city_audio.has_method("is_muted"):
+			muted = bool(_city_audio.call("is_muted"))
+		if compact:
+			_audio_button.text = "🔇" if muted else "🔊"
+		else:
+			_audio_button.text = "🔇 Ses [X]: Kapalı" if muted else "🔊 Ses [X]: Açık"
+	if _network_button != null:
+		var is_conn := _network_button.text.contains("Bağlı")
+		if compact:
+			_network_button.text = "🌐 Bağlı" if is_conn else "🌐 Oda"
+		else:
+			_network_button.text = "🌐 Ağ: Bağlı" if is_conn else "🌐 Ağ / Oda"
+
+
+func _toggle_map_collapsed() -> void:
+	if _is_big_map:
+		_set_big_map(false)
+		return
+	_is_map_collapsed = not _is_map_collapsed
+	_layout_map_panel()
+
+
 # --- Mini / Büyük Harita ve Tıklayıp Işınlanma ---
 
 func _set_big_map(expanded: bool) -> void:
@@ -715,9 +819,12 @@ func _set_big_map(expanded: bool) -> void:
 	_backdrop.visible = expanded
 	if expanded:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		_map_title_label.text = "ESKİŞEHİR HARİTASI — Işınlanmak için sol tıkla  |  [M] Kapat"
+		if _is_compact_or_touch():
+			_map_title_label.text = "HARİTA — Işınlanmak için dokun"
+		else:
+			_map_title_label.text = "ESKİŞEHİR HARİTASI — Işınlanmak için sol tıkla  |  [M] Kapat"
 	else:
-		_map_title_label.text = "Mini Harita [M]"
+		_map_title_label.text = "Harita" if _is_compact_or_touch() else "Mini Harita [M]"
 	_map_dynamic.is_big_map = expanded
 	_layout_map_panel()
 	_refresh_static_map_viewport()
@@ -727,8 +834,10 @@ func _set_big_map(expanded: bool) -> void:
 func _refresh_static_map_viewport() -> void:
 	if _map_viewport == null or _map_static == null or _map_panel == null:
 		return
+	if _map_canvas_holder != null and not _map_canvas_holder.visible:
+		return
 	var target_w := maxi(64, int(_map_panel.size.x) - 16)
-	var target_h := maxi(64, int(_map_panel.size.y) - 38)
+	var target_h := maxi(64, int(_map_panel.size.y) - 42)
 	var target_sz := Vector2i(target_w, target_h)
 	if _map_viewport.size != target_sz:
 		_map_viewport.size = target_sz
@@ -749,21 +858,193 @@ func _layout_map_panel() -> void:
 	if _map_panel == null:
 		return
 	var vp := get_viewport().get_visible_rect().size
+	var insets := _get_safe_insets()
+	var ins_l: float = float(insets["left"])
+	var ins_t: float = float(insets["top"])
+	var ins_r: float = float(insets["right"])
+	var ins_b: float = float(insets["bottom"])
+	var compact := _is_compact_or_touch()
+	var collapsed := _is_map_collapsed and not _is_big_map
+
+	if _map_canvas_holder != null:
+		_map_canvas_holder.visible = not collapsed
+
+	if _map_toggle_btn != null:
+		if _is_big_map:
+			_map_toggle_btn.text = "✕"
+		elif collapsed:
+			_map_toggle_btn.text = "🗺"
+		else:
+			_map_toggle_btn.text = "–"
+
 	if _is_big_map:
-		var side := clampf(minf(vp.x - 100.0, vp.y - 110.0), 320.0, 620.0)
-		var panel_w := side + 16.0
-		var panel_h := side + 40.0
+		if compact:
+			_map_title_label.text = "HARİTA — Işınlanmak için dokun"
+		else:
+			_map_title_label.text = "ESKİŞEHİR HARİTASI — Işınlanmak için sol tıkla  |  [M] Kapat"
+		var avail_w := maxf(240.0, vp.x - ins_l - ins_r - 24.0)
+		var avail_h := maxf(240.0, vp.y - ins_t - ins_b - 56.0)
+		var side := clampf(minf(avail_w, avail_h), 240.0, 620.0)
+		var panel_w := minf(side + 16.0, vp.x - ins_l - ins_r)
+		var panel_h := minf(side + 44.0, vp.y - ins_t - ins_b)
 		_map_panel.position = Vector2((vp.x - panel_w) * 0.5, (vp.y - panel_h) * 0.5)
 		_map_panel.size = Vector2(panel_w, panel_h)
-	else:
-		var side := 216.0
-		var panel_w := side + 12.0
-		var panel_h := side + 34.0
-		_map_panel.position = Vector2(vp.x - panel_w - 14.0, 14.0)
+	elif collapsed:
+		_map_title_label.text = "Harita"
+		var panel_w := 104.0
+		var panel_h := 36.0
+		_map_panel.position = Vector2(vp.x - panel_w - ins_r, ins_t)
 		_map_panel.size = Vector2(panel_w, panel_h)
-	_refresh_static_map_viewport()
-	if _map_dynamic != null:
-		_map_dynamic.queue_redraw()
+	else:
+		_map_title_label.text = "Harita" if compact else "Mini Harita [M]"
+		var side := clampf(minf(vp.x * 0.28, vp.y * 0.30), 136.0, 156.0) if compact else 216.0
+		var panel_w := side + 12.0
+		var panel_h := side + 38.0
+		_map_panel.position = Vector2(vp.x - panel_w - ins_r, ins_t)
+		_map_panel.size = Vector2(panel_w, panel_h)
+
+	if not collapsed:
+		_refresh_static_map_viewport()
+		if _map_dynamic != null:
+			_map_dynamic.queue_redraw()
+
+
+func _layout_all_ui() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 1.0 or vp.y <= 1.0:
+		return
+	var insets := _get_safe_insets()
+	var ins_l: float = float(insets["left"])
+	var ins_t: float = float(insets["top"])
+	var ins_r: float = float(insets["right"])
+	var ins_b: float = float(insets["bottom"])
+	var compact := _is_compact_or_touch()
+	var touch_on := _is_touch_active()
+	var is_portrait := vp.x < vp.y
+
+	# 1) Sol üst HUD ve Tuşlar rehberi
+	if _top_left != null:
+		_top_left.position = Vector2(ins_l, ins_t)
+	_update_top_button_labels()
+	_update_controls_help_visibility()
+
+	# 2) Mini / Büyük Harita
+	_layout_map_panel()
+
+	# 3) Üst orta cadde adı şeridi (dar ekranlarda buton/harita ile çakışmasın)
+	if _street_panel != null:
+		var st_w: float
+		var st_h: float
+		var st_top: float
+		if not compact:
+			st_w = minf(340.0, maxf(180.0, vp.x - 560.0))
+			st_h = 34.0
+			st_top = ins_t
+			if _street_label != null:
+				_street_label.add_theme_font_size_override("font_size", 14)
+		elif vp.x >= 640.0:
+			st_w = minf(240.0, maxf(150.0, vp.x - 410.0))
+			st_h = 30.0
+			st_top = ins_t
+			if _street_label != null:
+				_street_label.add_theme_font_size_override("font_size", 12)
+		else:
+			st_w = minf(250.0, vp.x - ins_l - ins_r - 16.0)
+			st_h = 28.0
+			st_top = ins_t + 84.0
+			if _street_label != null:
+				_street_label.add_theme_font_size_override("font_size", 12)
+		_street_panel.anchor_left = 0.5
+		_street_panel.anchor_right = 0.5
+		_street_panel.anchor_top = 0.0
+		_street_panel.anchor_bottom = 0.0
+		_street_panel.offset_left = -st_w * 0.5
+		_street_panel.offset_right = st_w * 0.5
+		_street_panel.offset_top = st_top
+		_street_panel.offset_bottom = st_top + st_h
+
+	# 4) Etkileşim uyarısı (_prompt_panel)
+	if _prompt_panel != null:
+		var pr_w := minf(500.0, vp.x - ins_l - ins_r - 16.0)
+		var pr_h := 40.0 if not compact else 36.0
+		var pr_bottom_gap: float = ins_b + 60.0
+		if touch_on:
+			pr_bottom_gap = ins_b + (168.0 if is_portrait else 88.0)
+		_prompt_panel.anchor_left = 0.5
+		_prompt_panel.anchor_right = 0.5
+		_prompt_panel.anchor_top = 1.0
+		_prompt_panel.anchor_bottom = 1.0
+		_prompt_panel.offset_left = -pr_w * 0.5
+		_prompt_panel.offset_right = pr_w * 0.5
+		_prompt_panel.offset_bottom = -pr_bottom_gap
+		_prompt_panel.offset_top = -(pr_bottom_gap + pr_h)
+		if _prompt_label != null:
+			_prompt_label.add_theme_font_size_override("font_size", 13 if compact else 15)
+
+	# 5) Sürüş HUD'ı (_drive_hud_panel) — dokunmatikte aksiyon butonlarıyla çakışmasın
+	if _drive_hud_panel != null:
+		if touch_on or compact:
+			var dh_w := minf(250.0, vp.x - ins_l - ins_r - 16.0)
+			var dh_h := 104.0
+			var dh_bottom: float = ins_b + (186.0 if is_portrait else 8.0)
+			_drive_hud_panel.anchor_left = 0.5
+			_drive_hud_panel.anchor_right = 0.5
+			_drive_hud_panel.anchor_top = 1.0
+			_drive_hud_panel.anchor_bottom = 1.0
+			_drive_hud_panel.offset_left = -dh_w * 0.5
+			_drive_hud_panel.offset_right = dh_w * 0.5
+			_drive_hud_panel.offset_bottom = -dh_bottom
+			_drive_hud_panel.offset_top = -(dh_bottom + dh_h)
+		else:
+			_drive_hud_panel.anchor_left = 1.0
+			_drive_hud_panel.anchor_right = 1.0
+			_drive_hud_panel.anchor_top = 1.0
+			_drive_hud_panel.anchor_bottom = 1.0
+			_drive_hud_panel.offset_right = -ins_r
+			_drive_hud_panel.offset_left = -(ins_r + 252.0)
+			_drive_hud_panel.offset_bottom = -ins_b
+			_drive_hud_panel.offset_top = -(ins_b + 118.0)
+
+	# 6) Sohbet kutusu (_chat_panel)
+	if _chat_panel != null:
+		var ch_w := minf(460.0, vp.x - ins_l - ins_r - 12.0)
+		var ch_bottom: float = ins_b + 4.0
+		_chat_panel.anchor_left = 0.5
+		_chat_panel.anchor_right = 0.5
+		_chat_panel.anchor_top = 1.0
+		_chat_panel.anchor_bottom = 1.0
+		_chat_panel.offset_left = -ch_w * 0.5
+		_chat_panel.offset_right = ch_w * 0.5
+		_chat_panel.offset_bottom = -ch_bottom
+		_chat_panel.offset_top = -(ch_bottom + 46.0)
+
+	# 7) Açılır ortalı paneller (_mp_panel, _garage_panel, _wardrobe_panel)
+	var max_w := maxf(240.0, vp.x - ins_l - ins_r - 12.0)
+	var max_h := maxf(200.0, vp.y - ins_t - ins_b - 12.0)
+
+	if _mp_panel != null:
+		var w := minf(450.0, max_w)
+		var h := minf(390.0, max_h)
+		_mp_panel.offset_left = -w * 0.5
+		_mp_panel.offset_right = w * 0.5
+		_mp_panel.offset_top = -h * 0.5
+		_mp_panel.offset_bottom = h * 0.5
+
+	if _garage_panel != null:
+		var w := minf(360.0, max_w)
+		var h := minf(300.0, max_h)
+		_garage_panel.offset_left = -w * 0.5
+		_garage_panel.offset_right = w * 0.5
+		_garage_panel.offset_top = -h * 0.5
+		_garage_panel.offset_bottom = h * 0.5
+
+	if _wardrobe_panel != null:
+		var w := minf(460.0, max_w)
+		var h := minf(330.0, max_h)
+		_wardrobe_panel.offset_left = -w * 0.5
+		_wardrobe_panel.offset_right = w * 0.5
+		_wardrobe_panel.offset_top = -h * 0.5
+		_wardrobe_panel.offset_bottom = h * 0.5
 
 
 # --- UI Oluşturma ---
@@ -795,28 +1076,28 @@ func _build_ui() -> void:
 	add_child(_backdrop)
 
 	# Sol üst: Grafik profili butonu + kısa durum çubuğu
-	var top_left := VBoxContainer.new()
-	top_left.position = Vector2(14.0, 14.0)
-	top_left.add_theme_constant_override("separation", 6)
-	add_child(top_left)
+	_top_left = VBoxContainer.new()
+	_top_left.position = Vector2(14.0, 14.0)
+	_top_left.add_theme_constant_override("separation", 6)
+	add_child(_top_left)
 
-	var top_btns := HBoxContainer.new()
-	top_btns.add_theme_constant_override("separation", 6)
-	top_left.add_child(top_btns)
+	_top_btns = HBoxContainer.new()
+	_top_btns.add_theme_constant_override("separation", 6)
+	_top_left.add_child(_top_btns)
 
 	_quality_button = Button.new()
 	_quality_button.text = "Grafik [G]: Akıcı (GT 420M)"
 	_quality_button.focus_mode = Control.FOCUS_NONE
 	_quality_button.add_theme_font_size_override("font_size", 12)
 	_quality_button.pressed.connect(_cycle_graphics_profile)
-	top_btns.add_child(_quality_button)
+	_top_btns.add_child(_quality_button)
 
 	_audio_button = Button.new()
 	_audio_button.text = "🔊 Ses [X]: Açık"
 	_audio_button.focus_mode = Control.FOCUS_NONE
 	_audio_button.add_theme_font_size_override("font_size", 12)
 	_audio_button.pressed.connect(_toggle_city_audio)
-	top_btns.add_child(_audio_button)
+	_top_btns.add_child(_audio_button)
 
 	_network_button = Button.new()
 	_network_button.text = "🌐 Ağ / Oda"
@@ -825,7 +1106,14 @@ func _build_ui() -> void:
 	_network_button.pressed.connect(func() -> void:
 		_set_mp_menu_open(not (_mp_panel != null and _mp_panel.visible))
 	)
-	top_btns.add_child(_network_button)
+	_top_btns.add_child(_network_button)
+
+	_help_button = Button.new()
+	_help_button.text = "[?] Tuşlar"
+	_help_button.focus_mode = Control.FOCUS_NONE
+	_help_button.add_theme_font_size_override("font_size", 12)
+	_help_button.pressed.connect(_toggle_controls_help)
+	_top_btns.add_child(_help_button)
 
 	# Üst orta: Dinamik cadde / sokak ismi şeridi
 	_street_panel = PanelContainer.new()
@@ -850,13 +1138,13 @@ func _build_ui() -> void:
 	_street_label.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
 	_street_panel.add_child(_street_label)
 
-	var info_panel := PanelContainer.new()
-	info_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.10, 0.13, 0.72), Color(1, 1, 1, 0.15), 6))
-	top_left.add_child(info_panel)
+	_info_panel = PanelContainer.new()
+	_info_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.10, 0.13, 0.72), Color(1, 1, 1, 0.15), 6))
+	_top_left.add_child(_info_panel)
 
 	var info_vbox := VBoxContainer.new()
 	info_vbox.add_theme_constant_override("separation", 2)
-	info_panel.add_child(info_vbox)
+	_info_panel.add_child(info_vbox)
 
 	_camera_label = Label.new()
 	_camera_label.text = "Kamera [C]: Sanalika İzometrik"
@@ -870,11 +1158,12 @@ func _build_ui() -> void:
 	_env_status_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.64))
 	info_vbox.add_child(_env_status_label)
 
-	var controls_label := Label.new()
-	controls_label.text = "WASD: Yürü/Sür | C: Kamera | M: Harita | B: Garaj | U: Gardırop | E: Etkileşim | F: Araba | V: Çağır\nH/K: Sarıl-Öp | [L] Kucağına Al | [T] Zaman | [Y] Hava | [P] Fotoğraf | [X] Ses | [O] Mobil | R/N: Radyo"
-	controls_label.add_theme_font_size_override("font_size", 11)
-	controls_label.add_theme_color_override("font_color", Color(0.78, 0.82, 0.88))
-	info_vbox.add_child(controls_label)
+	_controls_label = Label.new()
+	_controls_label.text = "WASD: Yürü/Sür | C: Kamera | M: Harita | B: Garaj | U: Gardırop | E: Etkileşim | F: Araba | V: Çağır\nH/K: Sarıl-Öp | [L] Kucağına Al | [T] Zaman | [Y] Hava | [P] Fotoğraf | [X] Ses | [O] Mobil | R/N: Radyo"
+	_controls_label.add_theme_font_size_override("font_size", 11)
+	_controls_label.add_theme_color_override("font_color", Color(0.78, 0.82, 0.88))
+	_controls_label.visible = false
+	info_vbox.add_child(_controls_label)
 
 	# Sağ üst (M ile ortada büyüyen): Mini / Büyük Harita Paneli
 	_map_panel = PanelContainer.new()
@@ -886,12 +1175,26 @@ func _build_ui() -> void:
 	map_vbox.add_theme_constant_override("separation", 4)
 	_map_panel.add_child(map_vbox)
 
+	var map_header := HBoxContainer.new()
+	map_header.add_theme_constant_override("separation", 4)
+	map_vbox.add_child(map_header)
+
 	_map_title_label = Label.new()
 	_map_title_label.text = "Mini Harita [M]"
+	_map_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_map_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_map_title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_map_title_label.add_theme_font_size_override("font_size", 12)
 	_map_title_label.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
-	map_vbox.add_child(_map_title_label)
+	map_header.add_child(_map_title_label)
+
+	_map_toggle_btn = Button.new()
+	_map_toggle_btn.text = "–"
+	_map_toggle_btn.custom_minimum_size = Vector2(26.0, 22.0)
+	_map_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_map_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_map_toggle_btn.pressed.connect(_toggle_map_collapsed)
+	map_header.add_child(_map_toggle_btn)
 
 	_map_canvas_holder = Control.new()
 	_map_canvas_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -950,6 +1253,7 @@ func _build_ui() -> void:
 	_prompt_label.text = "[E] Otur"
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_prompt_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_prompt_label.add_theme_font_size_override("font_size", 15)
 	_prompt_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.78))
 	_prompt_panel.add_child(_prompt_label)
@@ -1050,6 +1354,7 @@ func _build_ui() -> void:
 	var garage_tip := Label.new()
 	garage_tip.text = "İpucu: Kendi .glb aracını assets/vehicles/ klasörüne ekle"
 	garage_tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	garage_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	garage_tip.add_theme_font_size_override("font_size", 11)
 	garage_tip.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
 	garage_vbox.add_child(garage_tip)
@@ -1069,9 +1374,17 @@ func _build_ui() -> void:
 	_wardrobe_panel.offset_bottom = 155.0
 	add_child(_wardrobe_panel)
 
+	var wardrobe_scroll := ScrollContainer.new()
+	wardrobe_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wardrobe_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	wardrobe_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_wardrobe_panel.add_child(wardrobe_scroll)
+
 	var wardrobe_vbox := VBoxContainer.new()
+	wardrobe_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wardrobe_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	wardrobe_vbox.add_theme_constant_override("separation", 8)
-	_wardrobe_panel.add_child(wardrobe_vbox)
+	wardrobe_scroll.add_child(wardrobe_vbox)
 
 	var wardrobe_title := Label.new()
 	wardrobe_title.text = "👔 GARDIROP — Kombin Seçimi  [U / Esc: Kapat]"
@@ -1126,6 +1439,7 @@ func _build_ui() -> void:
 	var wardrobe_tip := Label.new()
 	wardrobe_tip.text = "İpucu: ben_2.glb / sevgilim_2.glb gibi dosyaları assets/avatars/ klasörüne ekle"
 	wardrobe_tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wardrobe_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	wardrobe_tip.add_theme_font_size_override("font_size", 11)
 	wardrobe_tip.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
 	wardrobe_vbox.add_child(wardrobe_tip)
@@ -1192,9 +1506,16 @@ func _build_ui() -> void:
 	_mp_panel.offset_bottom = 185.0
 	add_child(_mp_panel)
 
+	var mp_scroll := ScrollContainer.new()
+	mp_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mp_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_mp_panel.add_child(mp_scroll)
+
 	var mp_vb := VBoxContainer.new()
+	mp_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mp_vb.add_theme_constant_override("separation", 10)
-	_mp_panel.add_child(mp_vb)
+	mp_scroll.add_child(mp_vb)
 
 	var mp_title := Label.new()
 	mp_title.text = "BİZİM DÜNYAMIZ — Eskişehir"
