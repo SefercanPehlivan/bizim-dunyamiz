@@ -65,6 +65,73 @@ func setup(
 	_build_stylized_fallback(target_height, primary_color, secondary_color, is_partner)
 
 
+func setup_outfit_preset(preset_id: String, target_height: float, is_partner: bool) -> void:
+	for child in get_children():
+		child.queue_free()
+
+	_using_glb = false
+	_is_partner_rig = is_partner
+	_glb_root = null
+	_glb_base_y = 0.0
+	_anim_player = null
+	_anim_map.clear()
+	_has_glb_anims = false
+	_current_anim = ""
+	_skeleton = null
+	_bone_ids.clear()
+	_bone_rest_q.clear()
+	_bone_global_rest_q.clear()
+	_bone_current_q.clear()
+
+	var primary := Color(0.14, 0.24, 0.48)
+	var secondary := Color(0.84, 0.91, 0.97)
+	var pants := Color(0.14, 0.16, 0.21)
+	var has_scarf := false
+	var long_coat := is_partner
+	var scarf_col := Color(0.68, 0.16, 0.20)
+
+	match preset_id:
+		"preset:kase_kaban":
+			primary = Color(0.84, 0.76, 0.66) if is_partner else Color(0.68, 0.52, 0.36) # Vizon / Camel kaşe kaban
+			secondary = Color(0.95, 0.93, 0.88)
+			pants = Color(0.18, 0.16, 0.18)
+			has_scarf = true
+			long_coat = true
+			scarf_col = Color(0.56, 0.14, 0.22) if is_partner else Color(0.14, 0.22, 0.38)
+		"preset:siyah_beyaz":
+			primary = Color(0.11, 0.12, 0.14) # Şık siyah palto
+			secondary = Color(0.96, 0.96, 0.97) # Beyaz triko / gömlek
+			pants = Color(0.10, 0.10, 0.12)
+			has_scarf = is_partner
+			long_coat = true
+			scarf_col = Color(0.94, 0.94, 0.95)
+		"preset:kapusonlu":
+			primary = Color(0.64, 0.52, 0.74) if is_partner else Color(0.18, 0.38, 0.30) # Lila / Zümrüt hoodie
+			secondary = Color(0.94, 0.92, 0.96) if is_partner else Color(0.84, 0.88, 0.85)
+			pants = Color(0.24, 0.26, 0.30)
+			has_scarf = false
+			long_coat = false
+		"preset:yilbasi":
+			primary = Color(0.66, 0.10, 0.16) if is_partner else Color(0.52, 0.10, 0.14) # Yılbaşı kırmızı / bordo
+			secondary = Color(0.96, 0.88, 0.68) # Altın-krem detay
+			pants = Color(0.14, 0.12, 0.14)
+			has_scarf = true
+			long_coat = true
+			scarf_col = Color(0.96, 0.90, 0.76)
+		"preset:kot_kazak":
+			primary = Color(0.92, 0.86, 0.78) if is_partner else Color(0.20, 0.30, 0.44) # Krem / Lacivert örgü kazak
+			secondary = Color(0.82, 0.74, 0.66) if is_partner else Color(0.88, 0.90, 0.94)
+			pants = Color(0.22, 0.34, 0.52) # Günlük mavi kot
+			has_scarf = false
+			long_coat = false
+		_:
+			primary = Color(0.56, 0.14, 0.22) if is_partner else Color(0.14, 0.24, 0.48)
+			secondary = Color(0.95, 0.90, 0.80) if is_partner else Color(0.84, 0.91, 0.97)
+			pants = Color(0.20, 0.16, 0.19) if is_partner else Color(0.14, 0.16, 0.21)
+
+	_build_stylized_fallback(target_height, primary, secondary, is_partner, pants, has_scarf, scarf_col, long_coat)
+
+
 func _try_load_glb(glb_path: String, target_height: float) -> bool:
 	var loaded_node: Node3D = null
 
@@ -407,6 +474,43 @@ func _apply_procedural_skeleton_pose(state: String, move_speed: float, delta: fl
 		r_arm_q = _q_axis(Vector3.UP, 46.0) * _q_axis(Vector3.BACK, 58.0)
 		l_fore_q = _q_axis(Vector3.UP, -56.0 + rub)
 		r_fore_q = _q_axis(Vector3.UP, 56.0 - rub)
+	elif state == "hold_hands":
+		# El ele tutuşma: yürürken veya dururken iç kol nazikçe yana/öne uzanır, dış kol doğal salınır
+		var sway := sin(_anim_time * 2.2) * 1.6
+		spine_q = _q_axis(Vector3.RIGHT, 2.0) * _q_axis(Vector3.BACK, sway * 0.4)
+		head_q = _q_axis(Vector3.UP, -12.0 if _is_partner_rig else 12.0)
+		if _is_partner_rig:
+			l_arm_q = _q_axis(Vector3.BACK, -54.0) * _q_axis(Vector3.UP, -18.0)
+			l_fore_q = _q_axis(Vector3.UP, -22.0)
+			r_arm_q = _q_axis(Vector3.BACK, 76.0) * _q_axis(Vector3.UP, 4.0)
+			r_fore_q = _q_axis(Vector3.UP, 14.0)
+		else:
+			r_arm_q = _q_axis(Vector3.BACK, 54.0) * _q_axis(Vector3.UP, 18.0)
+			r_fore_q = _q_axis(Vector3.UP, 22.0)
+			l_arm_q = _q_axis(Vector3.BACK, -76.0) * _q_axis(Vector3.UP, -4.0)
+			l_fore_q = _q_axis(Vector3.UP, -14.0)
+		if move_speed > 0.25:
+			var freq := clampf(move_speed * 1.15, 6.0, 13.0)
+			_walk_phase += delta * freq
+			var s := sin(_walk_phase)
+			var c := cos(_walk_phase)
+			var leg_amp := 36.0 if move_speed > 9.5 else 24.0
+			l_uleg_q = _q_axis(Vector3.RIGHT, -s * leg_amp)
+			r_uleg_q = _q_axis(Vector3.RIGHT, s * leg_amp)
+			l_leg_q = _q_axis(Vector3.RIGHT, maxf(0.0, -c) * (leg_amp * 0.9) + 4.0)
+			r_leg_q = _q_axis(Vector3.RIGHT, maxf(0.0, c) * (leg_amp * 0.9) + 4.0)
+			target_y_offset = absf(c) * 0.022
+	elif state == "laugh":
+		# Neşeli gülme / emote pozu
+		var bob := sin(_anim_time * 11.0)
+		spine_q = _q_axis(Vector3.RIGHT, -4.0 + bob * 3.0)
+		chest_q = _q_axis(Vector3.RIGHT, bob * 3.5)
+		head_q = _q_axis(Vector3.RIGHT, -10.0 + bob * 5.0) * _q_axis(Vector3.BACK, sin(_anim_time * 5.5) * 6.0)
+		l_arm_q = _q_axis(Vector3.BACK, -66.0) * _q_axis(Vector3.UP, -18.0)
+		r_arm_q = _q_axis(Vector3.BACK, 66.0) * _q_axis(Vector3.UP, 18.0)
+		l_fore_q = _q_axis(Vector3.UP, -54.0 + bob * 8.0)
+		r_fore_q = _q_axis(Vector3.UP, 54.0 - bob * 8.0)
+		target_y_offset = absf(bob) * 0.018
 	elif state == "walk" and move_speed > 0.25:
 		var is_running := move_speed > 9.5
 		var freq := clampf(move_speed * 1.15, 6.0, 14.0)
@@ -431,15 +535,16 @@ func _apply_procedural_skeleton_pose(state: String, move_speed: float, delta: fl
 		spine_q = _q_axis(Vector3.RIGHT, 7.0 if is_running else 2.5) * _q_axis(Vector3.UP, -s * 4.5)
 		target_y_offset = absf(c) * (0.045 if is_running else 0.022)
 	else:
-		# Idle (Bekleme): Kollar vücuda yakın (~79°), dirsekler çok hafif doğal bükülü, yumuşak nefes
-		var breath := sin(_anim_time * 2.0)
-		spine_q = _q_axis(Vector3.RIGHT, breath * 1.0)
-		chest_q = _q_axis(Vector3.RIGHT, breath * 1.2)
-		head_q = _q_axis(Vector3.RIGHT, -breath * 0.6)
-		l_arm_q = _q_axis(Vector3.BACK, -79.0 - breath * 1.0) * _q_axis(Vector3.UP, -3.0)
-		r_arm_q = _q_axis(Vector3.BACK, 79.0 + breath * 1.0) * _q_axis(Vector3.UP, 3.0)
-		l_fore_q = _q_axis(Vector3.UP, -12.0)
-		r_fore_q = _q_axis(Vector3.UP, 12.0)
+		# Idle (Bekleme): Kollar vücuda yakın (~79°), dirsekler çok hafif doğal bükülü, yumuşak nefes ve hafif ağırlık salınımı
+		var breath := sin(_anim_time * 1.9)
+		var sway := sin(_anim_time * 0.95)
+		spine_q = _q_axis(Vector3.RIGHT, breath * 1.1) * _q_axis(Vector3.BACK, sway * 0.9)
+		chest_q = _q_axis(Vector3.RIGHT, breath * 1.4)
+		head_q = _q_axis(Vector3.RIGHT, -breath * 0.7) * _q_axis(Vector3.UP, sway * 2.2)
+		l_arm_q = _q_axis(Vector3.BACK, -79.0 - breath * 1.1) * _q_axis(Vector3.UP, -3.5)
+		r_arm_q = _q_axis(Vector3.BACK, 79.0 + breath * 1.1) * _q_axis(Vector3.UP, 3.5)
+		l_fore_q = _q_axis(Vector3.UP, -13.0)
+		r_fore_q = _q_axis(Vector3.UP, 13.0)
 
 	_set_bone_skel_rotation("spine", spine_q, blend, immediate)
 	_set_bone_skel_rotation("chest", chest_q, blend, immediate)
@@ -502,7 +607,11 @@ func _build_stylized_fallback(
 	target_height: float,
 	primary_color: Color,
 	secondary_color: Color,
-	is_partner: bool
+	is_partner: bool,
+	pants_color: Color = Color(-1.0, 0.0, 0.0),
+	has_scarf: bool = false,
+	scarf_color: Color = Color(0.68, 0.16, 0.20),
+	long_coat: bool = false
 ) -> void:
 	var s := target_height / 1.75
 
@@ -519,7 +628,10 @@ func _build_stylized_fallback(
 	accent_mat.roughness = 0.60
 
 	var pants_mat := StandardMaterial3D.new()
-	pants_mat.albedo_color = Color(0.14, 0.16, 0.21) if not is_partner else Color(0.20, 0.16, 0.19)
+	if pants_color.r >= 0.0:
+		pants_mat.albedo_color = pants_color
+	else:
+		pants_mat.albedo_color = Color(0.14, 0.16, 0.21) if not is_partner else Color(0.20, 0.16, 0.19)
 	pants_mat.roughness = 0.78
 
 	var skin_mat := StandardMaterial3D.new()
@@ -540,8 +652,14 @@ func _build_stylized_fallback(
 	_base_torso_y = 1.06 * s
 	_add_box(_body_root, "Torso", Vector3(torso_w, torso_h, torso_d), Vector3(0.0, _base_torso_y, 0.0), coat_mat)
 	_add_box(_body_root, "ChestAccent", Vector3(torso_w * 0.44, torso_h * 0.72, torso_d + 0.02), Vector3(0.0, _base_torso_y + 0.04 * s, -0.01), accent_mat)
-	if is_partner:
-		_add_box(_body_root, "CoatHem", Vector3(torso_w * 1.12, 0.18 * s, torso_d * 1.08), Vector3(0.0, 0.74 * s, 0.0), coat_mat)
+	if is_partner or long_coat:
+		_add_box(_body_root, "CoatHem", Vector3(torso_w * 1.10, 0.22 * s, torso_d * 1.08), Vector3(0.0, 0.72 * s, 0.0), coat_mat)
+	if has_scarf:
+		var scarf_mat := StandardMaterial3D.new()
+		scarf_mat.albedo_color = scarf_color
+		scarf_mat.roughness = 0.85
+		_add_box(_body_root, "ScarfNeck", Vector3(torso_w * 0.72, 0.11 * s, torso_d * 1.18), Vector3(0.0, 1.35 * s, 0.0), scarf_mat)
+		_add_box(_body_root, "ScarfTail", Vector3(0.11 * s, 0.34 * s, 0.05 * s), Vector3(0.09 * s, 1.15 * s, -torso_d * 0.56), scarf_mat)
 
 	_head_pivot = Node3D.new()
 	_head_pivot.position = Vector3(0.0, 1.48 * s, 0.0)

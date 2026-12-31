@@ -389,33 +389,47 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 			if a.distance_to(b) >= 14.0 and a.distance_to(b) <= 95.0:
 				routes.append({"a": _safe_dry(a), "b": _safe_dry(b)})
 
+	# Eskişehir kışlık & günlük 10 farklı palto/kıyafet renk paleti (paylaşılan materyal -> 0 ekstra draw call)
 	var coat_colors: Array[Color] = [
-		Color(0.20, 0.36, 0.56),
-		Color(0.64, 0.22, 0.24),
-		Color(0.24, 0.44, 0.32),
-		Color(0.76, 0.54, 0.22),
-		Color(0.36, 0.26, 0.48),
-		Color(0.28, 0.30, 0.34),
-		Color(0.72, 0.36, 0.24),
+		Color(0.18, 0.34, 0.54), # Lacivert kaban
+		Color(0.64, 0.20, 0.24), # Bordo kaban
+		Color(0.22, 0.42, 0.30), # Zümrüt mont
+		Color(0.76, 0.56, 0.28), # Camel / hardal kaşe
+		Color(0.36, 0.26, 0.48), # Koyu mürdüm / lila
+		Color(0.20, 0.22, 0.25), # Antrasit palto
+		Color(0.72, 0.34, 0.22), # Kiremit / tarçın mont
+		Color(0.84, 0.78, 0.70), # Krem / vizon kaban
+		Color(0.16, 0.46, 0.48), # Eskişehir turkuaz parka
+		Color(0.42, 0.32, 0.24), # Kahverengi kışlık palto
 	]
 
-	# Paylaşılan materyaller (18 yaya için tek pants_mat, tek skin_mat, 7 coat_mat)
+	# Paylaşılan materyaller (pants, denim, skin, atkı ve 10 coat_mat)
 	var pants_mat := StandardMaterial3D.new()
 	pants_mat.albedo_color = Color(0.16, 0.17, 0.20)
 	pants_mat.roughness = 0.80
+	var denim_mat := StandardMaterial3D.new()
+	denim_mat.albedo_color = Color(0.22, 0.33, 0.50)
+	denim_mat.roughness = 0.82
 	var skin_mat := StandardMaterial3D.new()
 	skin_mat.albedo_color = Color(0.92, 0.77, 0.65)
 	skin_mat.roughness = 0.72
+	var scarf_mat := StandardMaterial3D.new()
+	scarf_mat.albedo_color = Color(0.86, 0.82, 0.74)
+	scarf_mat.roughness = 0.86
 
 	var coat_mats: Array[StandardMaterial3D] = []
 	var body_meshes: Array[ArrayMesh] = []
-	for col in coat_colors:
+	for ci in range(coat_colors.size()):
+		var col := coat_colors[ci]
 		var cm := StandardMaterial3D.new()
 		cm.albedo_color = col
 		cm.roughness = 0.72
 		coat_mats.append(cm)
 		var batches: Dictionary = {}
-		_batch_box(batches, cm, Vector3(0.38, 0.56, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.04, 0.0)))
+		_batch_box(batches, cm, Vector3(0.38, 0.58, 0.22), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.03, 0.0)))
+		if ci % 2 == 0:
+			# Kışlık atkı detayı (mevcut gövde mesh'ine birleştirilmiş -> 0 ekstra draw call)
+			_batch_box(batches, scarf_mat, Vector3(0.28, 0.10, 0.26), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.33, 0.0)))
 		_batch_box(batches, skin_mat, Vector3(0.26, 0.28, 0.26), Transform3D(Basis.IDENTITY, Vector3(0.0, 1.48, 0.0)))
 		body_meshes.append(_commit_batches_to_mesh(batches))
 
@@ -472,19 +486,20 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 			leg_l = Node3D.new()
 			leg_l.position = Vector3(-0.10, 0.72, 0.0)
 			npc.add_child(leg_l)
-			var ll_mi := MeshInstance3D.new()
-			ll_mi.mesh = shared_leg_box
-			ll_mi.material_override = pants_mat
-			ll_mi.position = Vector3(0.0, -0.34, 0.0)
-			ll_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			leg_l.add_child(ll_mi)
+			var leg_mat := denim_mat if (i % 3 == 0) else pants_mat
+			var leg_l_mi := MeshInstance3D.new()
+			leg_l_mi.mesh = shared_leg_box
+			leg_l_mi.material_override = leg_mat
+			leg_l_mi.position = Vector3(0.0, -0.34, 0.0)
+			leg_l_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			leg_l.add_child(leg_l_mi)
 
 			leg_r = Node3D.new()
 			leg_r.position = Vector3(0.10, 0.72, 0.0)
 			npc.add_child(leg_r)
 			var lr_mi := MeshInstance3D.new()
 			lr_mi.mesh = shared_leg_box
-			lr_mi.material_override = pants_mat
+			lr_mi.material_override = leg_mat
 			lr_mi.position = Vector3(0.0, -0.34, 0.0)
 			lr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			leg_r.add_child(lr_mi)
@@ -1243,17 +1258,21 @@ func _process(delta: float) -> void:
 			item["dir"] = 1.0
 		item["t"] = t
 		var cur2 := a.lerp(b, t)
-		node.position = Vector3(cur2.x, 0.05, cur2.y)
+		var walk_t := _time_acc * (5.8 + float(item["speed"]) * 0.8) + float(item["phase"])
+		var swing := sin(walk_t) * 0.44
+		var step_bob := absf(cos(walk_t)) * 0.032
+		node.position = Vector3(cur2.x, 0.05 + step_bob, cur2.y)
 		var move_dir := ((b - a) * float(item["dir"])).normalized()
-		node.rotation.y = atan2(-move_dir.x, -move_dir.y)
+		var target_yaw := atan2(-move_dir.x, -move_dir.y)
+		node.rotation.y = lerp_angle(node.rotation.y, target_yaw, minf(1.0, 8.0 * delta))
+		node.rotation.z = lerpf(node.rotation.z, sin(walk_t) * 0.025, minf(1.0, 10.0 * delta))
 
-		var swing := sin(_time_acc * 6.5 + float(item["phase"])) * 0.42
 		if leg_l != null:
-			leg_l.rotation.x = swing
+			leg_l.rotation.x = lerpf(leg_l.rotation.x, swing, minf(1.0, 12.0 * delta))
 		if leg_r != null:
-			leg_r.rotation.x = -swing
+			leg_r.rotation.x = lerpf(leg_r.rotation.x, -swing, minf(1.0, 12.0 * delta))
 		if arm_r != null:
-			arm_r.rotation.x = -swing * 0.6
+			arm_r.rotation.x = lerpf(arm_r.rotation.x, -swing * 0.65, minf(1.0, 12.0 * delta))
 
 	for d in _ducks:
 		var ang: float = float(d["angle"]) + float(d["speed"]) * delta

@@ -17,6 +17,7 @@ enum PartnerMode {
 	IN_CAR = 4,
 	ROMANCE = 5,
 	CARRIED = 6,
+	HOLD_HANDS = 7,
 }
 
 @export var walk_speed: float = 6.2
@@ -165,6 +166,20 @@ func stop_carried(drop_pos: Vector3) -> void:
 	rotation = Vector3.ZERO
 	global_position = drop_pos
 	velocity = Vector3.ZERO
+
+
+func start_holding_hands(holder: Node3D) -> void:
+	_carry_holder = holder
+	_mode = PartnerMode.HOLD_HANDS
+	velocity = Vector3.ZERO
+	show_speech_bubble("El ele gezelim 💕", 3.5)
+
+
+func stop_holding_hands() -> void:
+	if _mode != PartnerMode.HOLD_HANDS:
+		return
+	_carry_holder = null
+	_mode = PartnerMode.FOLLOW
 
 
 func set_environment_cold(cold_env: bool) -> void:
@@ -321,20 +336,31 @@ func get_outfit_entries() -> Array[Dictionary]:
 				"path": "res://assets/avatars/" + known,
 			})
 
-	entries.append({
-		"id": "fallback:burgundy",
-		"label": "Stilize Bordo-Krem" if _as_sevgilim else "Stilize Mavi-Lacivert",
-		"path": "",
-	})
+	# 5 şık Eskişehir kış & günlük gardırop kombini
+	entries.append({"id": "preset:kase_kaban", "label": "🧥 Uzun Kaşe Kaban & Atkı", "path": ""})
+	entries.append({"id": "preset:siyah_beyaz", "label": "🖤 Şık Siyah-Beyaz Kombin", "path": ""})
+	entries.append({"id": "preset:kapusonlu", "label": "👟 Rahat Kapüşonlu & Spor", "path": ""})
+	entries.append({"id": "preset:yilbasi", "label": "🎄 Yılbaşı Özel Kırmızı/Bordo", "path": ""})
+	entries.append({"id": "preset:kot_kazak", "label": "👖 Günlük Kot & Kazak", "path": ""})
 	return entries
+
+
+func apply_outfit_by_id(outfit_id: String) -> void:
+	for entry in get_outfit_entries():
+		if str(entry.get("id", "")) == outfit_id:
+			select_outfit(entry)
+			return
 
 
 func select_outfit(entry: Dictionary) -> void:
 	if _avatar_rig == null:
 		return
-	_active_outfit_id = str(entry.get("id", "fallback:burgundy"))
+	_active_outfit_id = str(entry.get("id", "preset:kase_kaban"))
 	var path := str(entry.get("path", ""))
-	if _as_sevgilim:
+	var target_h := 1.68 if _as_sevgilim else 1.78
+	if _active_outfit_id.begins_with("preset:") and _avatar_rig.has_method("setup_outfit_preset"):
+		_avatar_rig.call("setup_outfit_preset", _active_outfit_id, target_h, _as_sevgilim)
+	elif _as_sevgilim:
 		_avatar_rig.call("setup", path, 1.68, Color(0.56, 0.14, 0.22), Color(0.95, 0.90, 0.80), true)
 	else:
 		_avatar_rig.call("setup", path, 1.78, Color(0.14, 0.24, 0.48), Color(0.84, 0.91, 0.97), false)
@@ -349,6 +375,10 @@ func handle_chat_command(raw_message: String) -> String:
 		return "romance_hug"
 	if low == "/op" or low == "/öp":
 		return "romance_kiss"
+	if low == "/elele" or low == "/el ele":
+		return "hold_hands"
+	if low == "/gul" or low == "/gül" or low == "/haha":
+		return "laugh"
 
 	if _mode == PartnerMode.IN_CAR:
 		if low.contains("porsuk") or low.contains("adalar"):
@@ -427,6 +457,18 @@ func _physics_process(delta: float) -> void:
 		var anim_play := "walk" if _net_anim_state == "run" else _net_anim_state
 		var spd_play := 14.0 if _net_anim_state == "run" else _net_speed
 		_avatar_rig.call("update_animation", anim_play, spd_play, delta)
+		return
+
+	if _mode == PartnerMode.HOLD_HANDS:
+		if _carry_holder != null and is_instance_valid(_carry_holder):
+			var holder_yaw: float = float(_carry_holder.call("get_avatar_yaw")) if _carry_holder.has_method("get_avatar_yaw") else _carry_holder.rotation.y
+			var right := Vector3(cos(holder_yaw), 0.0, -sin(holder_yaw))
+			var target_p := _carry_holder.global_position + right * 0.68
+			var prev_p := global_position
+			global_position = global_position.lerp(Vector3(target_p.x, _carry_holder.global_position.y, target_p.z), minf(1.0, 10.0 * delta))
+			rotation.y = lerp_angle(rotation.y, holder_yaw, minf(1.0, 10.0 * delta))
+			var step_spd := Vector2(global_position.x - prev_p.x, global_position.z - prev_p.z).length() / maxf(delta, 0.001)
+			_avatar_rig.call("update_animation", "hold_hands", step_spd, delta)
 		return
 
 	if _mode == PartnerMode.CARRIED:

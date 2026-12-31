@@ -1636,6 +1636,8 @@ func _build_ui() -> void:
 					_open_chat()
 			"B":
 				_set_garage_open(not (_garage_panel != null and _garage_panel.visible))
+			"U":
+				_set_wardrobe_open(not (_wardrobe_panel != null and _wardrobe_panel.visible))
 			"T":
 				_cycle_time_of_day()
 			"Y":

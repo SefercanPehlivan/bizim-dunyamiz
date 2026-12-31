@@ -101,6 +101,12 @@ func send_interaction(kind: String) -> void:
 	_send_json({"type": "interaction", "kind": kind})
 
 
+func send_outfit(outfit_id: String) -> void:
+	if not _is_connected or outfit_id.is_empty():
+		return
+	_send_json({"type": "outfit", "id": outfit_id})
+
+
 func send_world_state(time_mode: int, weather_mode: int) -> void:
 	if not _is_connected or _applying_remote_world:
 		return
@@ -223,6 +229,10 @@ func _handle_incoming_json(raw: String) -> void:
 			var kind := str(data.get("kind", ""))
 			if not kind.is_empty():
 				remote_interaction_received.emit(kind)
+		"outfit":
+			var oid := str(data.get("id", ""))
+			if not oid.is_empty() and _partner != null and _partner.has_method("apply_outfit_by_id"):
+				_partner.call("apply_outfit_by_id", oid)
 		"world":
 			_applying_remote_world = true
 			remote_world_changed.emit(int(data.get("time", 0)), int(data.get("weather", 0)))
@@ -234,6 +244,8 @@ func _activate_remote_peer() -> void:
 	_set_partner_network_mode(true)
 	peer_presence_changed.emit(true)
 	connection_status_changed.emit("✓ Oda %s — Birlikte bağlısınız!" % _room_code, true)
+	if _player != null and _player.has_method("get_active_outfit_id"):
+		send_outfit(str(_player.call("get_active_outfit_id")))
 
 
 func _apply_remote_state(data: Dictionary) -> void:

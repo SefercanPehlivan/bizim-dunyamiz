@@ -123,6 +123,7 @@ func _build_touch_ui() -> void:
 
 	var top_actions := [
 		{"key": "CHAT", "label": "💬 Sohbet"},
+		{"key": "U", "label": "👔 Kombin"},
 		{"key": "B", "label": "🚗 Garaj"},
 		{"key": "T", "label": "🌙 Zaman"},
 		{"key": "Y", "label": "❄ Hava"},
@@ -190,13 +191,14 @@ func _layout_touch_ui() -> void:
 	# 4) Üst hızlı buton çubuğu (üst HUD / cadde adı / mini harita ile çakışmasın)
 	if _top_bar != null:
 		var avail_w := maxf(240.0, vp.x - insets["left"] - insets["right"] - 12.0)
-		var top_sep := 6
+		var top_sep := 5
 		_top_bar.add_theme_constant_override("separation", top_sep)
-		var t_btn_w := clampf((avail_w - float(top_sep) * 3.0) / 4.0, 60.0, 82.0)
+		var btn_count := maxi(1, _top_buttons.size())
+		var t_btn_w := clampf((avail_w - float(top_sep) * float(btn_count - 1)) / float(btn_count), 54.0, 78.0)
 		var t_btn_h := 36.0 if is_portrait else 34.0
 		for tbtn in _top_buttons:
 			tbtn.custom_minimum_size = Vector2(t_btn_w, t_btn_h)
-		var bar_w := t_btn_w * 4.0 + float(top_sep) * 3.0
+		var bar_w := t_btn_w * float(btn_count) + float(top_sep) * float(btn_count - 1)
 		var bar_top: float = insets["top"] + (118.0 if vp.x < 640.0 else 40.0)
 		_top_bar.offset_left = -bar_w * 0.5
 		_top_bar.offset_right = bar_w * 0.5

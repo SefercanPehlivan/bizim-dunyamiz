@@ -67,6 +67,9 @@ var _default_pivot_pos: Vector3 = Vector3(0.0, 2.0, 0.0)
 
 var _is_sitting: bool = false
 var _is_carrying_partner: bool = false
+var _is_holding_hands: bool = false
+var _hold_hands_heart_accum: float = 0.0
+var _emote_timer: float = 0.0
 var _current_bench: Node3D = null
 var _current_cafe: Node3D = null
 var _nearby_bench: Node3D = null
@@ -141,14 +144,28 @@ func get_sync_anim_state() -> String:
 		return "sit"
 	if _romance_timer > 0.0:
 		return _romance_anim
+	if _emote_timer > 0.0:
+		return "laugh"
 	if _is_carrying_partner:
 		return "carry"
+	if _is_holding_hands:
+		return "hold_hands"
 	return _last_sync_anim
 
 
 func _on_remote_interaction(kind: String) -> void:
 	if kind == "hug" or kind == "kiss" or kind == "warm_hands":
 		_try_start_romance(kind, false)
+	elif kind == "hold_hands":
+		if not _is_holding_hands:
+			_toggle_hold_hands(false)
+	elif kind == "hold_hands_stop":
+		if _is_holding_hands:
+			_toggle_hold_hands(false)
+	elif kind == "laugh":
+		_spawn_heart_particles(global_position + Vector3(0.0, 1.85, 0.0), 4, true)
+		if _city_audio != null and _city_audio.has_method("play_player_sfx"):
+			_city_audio.call("play_player_sfx", "laugh")
 	elif kind == "carry_start":
 		_spawn_heart_particles(global_position + Vector3(0.0, 1.8, 0.0), 5, false)
 		if _city_audio != null and _city_audio.has_method("play_interaction_chime"):
@@ -215,6 +232,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			elif ke.physical_keycode == KEY_K and not is_driving and not _is_sitting and not _is_carrying_partner:
 				_try_start_romance("kiss")
+				get_viewport().set_input_as_handled()
+			elif ke.physical_keycode == KEY_J and not is_driving and not _is_sitting and not _is_carrying_partner:
+				_toggle_hold_hands()
+				get_viewport().set_input_as_handled()
+			elif ke.physical_keycode == KEY_Q and not is_driving and not _is_sitting:
+				_trigger_laugh_emote()
 				get_viewport().set_input_as_handled()
 			elif ke.physical_keycode == KEY_R and is_driving and _car != null:
 				if _car.has_method("toggle_radio"):
@@ -316,7 +339,20 @@ func _physics_process(delta: float) -> void:
 
 	if _avatar_rig != null:
 		var h_speed := Vector2(velocity.x, velocity.z).length()
-		var anim_state := "carry" if _is_carrying_partner else ("walk" if h_speed > 0.3 else "idle")
+		var anim_state := "idle"
+		if _emote_timer > 0.0:
+			_emote_timer -= delta
+			anim_state = "laugh"
+		elif _is_carrying_partner:
+			anim_state = "carry"
+		elif _is_holding_hands:
+			anim_state = "hold_hands"
+			_hold_hands_heart_accum += delta
+			if _hold_hands_heart_accum >= 3.2:
+				_hold_hands_heart_accum = 0.0
+				_spawn_heart_particles(global_position + Vector3(0.0, 1.65, 0.0), 2, false)
+		elif h_speed > 0.3:
+			anim_state = "walk"
 		_last_sync_anim = "run" if (anim_state == "walk" and h_speed > 9.5) else anim_state
 		_avatar_rig.call("update_animation", anim_state, h_speed, delta)
 	if _blob_shadow != null:
@@ -485,6 +521,12 @@ func show_speech_bubble(message: String) -> void:
 	elif action_tag == "romance_kiss":
 		_try_start_romance("kiss")
 		return
+	elif action_tag == "hold_hands":
+		_toggle_hold_hands()
+		return
+	elif action_tag == "laugh":
+		_trigger_laugh_emote()
+		return
 
 	if _mp != null and _mp.has_method("send_chat"):
 		_mp.call("send_chat", clean)
@@ -530,10 +572,52 @@ func _try_start_romance(kind: String, broadcast_mp: bool = true) -> void:
 
 	var mid_pos := (global_position + partner_target) * 0.5 + Vector3(0.0, 1.35 if kind == "warm_hands" else 1.55, 0.0)
 	_spawn_heart_particles(mid_pos, 7 if kind == "kiss" else 6, kind == "warm_hands")
-	if _city_audio != null and _city_audio.has_method("play_interaction_chime"):
-		_city_audio.call("play_interaction_chime")
+	if _city_audio != null:
+		if _city_audio.has_method("play_player_sfx"):
+			_city_audio.call("play_player_sfx", "muge" if _playing_as_sevgilim else "sefer")
+		if _city_audio.has_method("play_interaction_chime"):
+			_city_audio.call("play_interaction_chime")
 	if broadcast_mp and _mp != null and _mp.has_method("send_interaction"):
 		_mp.call("send_interaction", kind)
+
+
+func _toggle_hold_hands(broadcast_mp: bool = true) -> void:
+	if _is_holding_hands:
+		_is_holding_hands = false
+		if _partner != null and is_instance_valid(_partner) and _partner.has_method("stop_holding_hands"):
+			_partner.call("stop_holding_hands")
+		if broadcast_mp and _mp != null and _mp.has_method("send_interaction"):
+			_mp.call("send_interaction", "hold_hands_stop")
+		_update_nearby_interactions()
+		return
+	if _partner == null or not is_instance_valid(_partner) or is_driving or _is_sitting or _is_carrying_partner:
+		return
+	var d := Vector2(global_position.x - _partner.global_position.x, global_position.z - _partner.global_position.z).length()
+	if d > partner_interact_distance + 1.2:
+		return
+	_is_holding_hands = true
+	_hold_hands_heart_accum = 0.0
+	if _partner.has_method("start_holding_hands"):
+		_partner.call("start_holding_hands", self)
+	_spawn_heart_particles(global_position + Vector3(0.0, 1.55, 0.0), 4, false)
+	if _city_audio != null:
+		if _city_audio.has_method("play_player_sfx"):
+			_city_audio.call("play_player_sfx", "emote")
+		if _city_audio.has_method("play_interaction_chime"):
+			_city_audio.call("play_interaction_chime")
+	if broadcast_mp and _mp != null and _mp.has_method("send_interaction"):
+		_mp.call("send_interaction", "hold_hands")
+	_update_nearby_interactions()
+
+
+func _trigger_laugh_emote(broadcast_mp: bool = true) -> void:
+	_emote_timer = 2.0
+	_spawn_heart_particles(global_position + Vector3(0.0, 1.85, 0.0), 4, true)
+	show_speech_bubble("Hahaha! 😊✨")
+	if _city_audio != null and _city_audio.has_method("play_player_sfx"):
+		_city_audio.call("play_player_sfx", "laugh")
+	if broadcast_mp and _mp != null and _mp.has_method("send_interaction"):
+		_mp.call("send_interaction", "laugh")
 
 
 func _spawn_heart_particles(origin: Vector3, count: int, warm_gold: bool = false) -> void:
@@ -637,7 +721,10 @@ func _update_nearby_interactions() -> void:
 			parts.append("[E] Otur")
 
 		if partner_dist_sq <= partner_interact_distance * partner_interact_distance and _romance_timer <= 0.0:
-			parts.append("[H] Sarıl | [K] Öp | [L] Kucağına Al")
+			if _is_holding_hands:
+				parts.append("[J] Elini Bırak | [H] Sarıl | [K] Öp")
+			else:
+				parts.append("[H] Sarıl | [K] Öp | [J] El Ele | [L] Kucakla")
 
 		prompt = "   ".join(parts)
 
@@ -843,23 +930,36 @@ func get_outfit_entries() -> Array[Dictionary]:
 				"path": "res://assets/avatars/" + known,
 			})
 
-	entries.append({
-		"id": "fallback:blue",
-		"label": "Stilize Bordo-Krem" if _playing_as_sevgilim else "Stilize Mavi-Lacivert",
-		"path": "",
-	})
+	# 5 şık Eskişehir kış & günlük gardırop kombini
+	entries.append({"id": "preset:kase_kaban", "label": "🧥 Uzun Kaşe Kaban & Atkı", "path": ""})
+	entries.append({"id": "preset:siyah_beyaz", "label": "🖤 Şık Siyah-Beyaz Kombin", "path": ""})
+	entries.append({"id": "preset:kapusonlu", "label": "👟 Rahat Kapüşonlu & Spor", "path": ""})
+	entries.append({"id": "preset:yilbasi", "label": "🎄 Yılbaşı Özel Kırmızı/Bordo", "path": ""})
+	entries.append({"id": "preset:kot_kazak", "label": "👖 Günlük Kot & Kazak", "path": ""})
 	return entries
 
 
-func select_outfit(entry: Dictionary) -> void:
+func apply_outfit_by_id(outfit_id: String) -> void:
+	for entry in get_outfit_entries():
+		if str(entry.get("id", "")) == outfit_id:
+			select_outfit(entry, false)
+			return
+
+
+func select_outfit(entry: Dictionary, broadcast_mp: bool = true) -> void:
 	if _avatar_rig == null:
 		return
-	_active_outfit_id = str(entry.get("id", "fallback:blue"))
+	_active_outfit_id = str(entry.get("id", "preset:kase_kaban"))
 	var path := str(entry.get("path", ""))
-	if _playing_as_sevgilim:
+	var target_h := 1.68 if _playing_as_sevgilim else 1.78
+	if _active_outfit_id.begins_with("preset:") and _avatar_rig.has_method("setup_outfit_preset"):
+		_avatar_rig.call("setup_outfit_preset", _active_outfit_id, target_h, _playing_as_sevgilim)
+	elif _playing_as_sevgilim:
 		_avatar_rig.call("setup", path, 1.68, Color(0.56, 0.14, 0.22), Color(0.95, 0.90, 0.80), true)
 	else:
 		_avatar_rig.call("setup", path, 1.78, Color(0.14, 0.24, 0.48), Color(0.84, 0.91, 0.97), false)
+	if broadcast_mp and _mp != null and _mp.has_method("send_outfit"):
+		_mp.call("send_outfit", _active_outfit_id)
 
 
 func _toggle_bench_interaction() -> void:
