@@ -42,6 +42,44 @@ const SKY_SLOTS: PackedStringArray = [
 static var _scene_cache: Dictionary = {} # path -> PackedScene or null
 static var _mesh_cache: Dictionary = {}  # "path|height" -> Mesh
 static var _audio_cache: Dictionary = {} # "path|loop" -> AudioStream
+static var _blob_shadow_mat: StandardMaterial3D = null
+static var _blob_shadow_quad: QuadMesh = null
+
+
+static func create_blob_shadow(width: float, depth: float, y_height: float = 0.025) -> MeshInstance3D:
+	if _blob_shadow_mat == null:
+		var sz := 64
+		var img := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+		var half := float(sz) * 0.5
+		for y in range(sz):
+			for x in range(sz):
+				var dx := (float(x) + 0.5 - half) / half
+				var dy := (float(y) + 0.5 - half) / half
+				var r := sqrt(dx * dx + dy * dy)
+				var alpha := clampf(1.0 - smoothstep(0.18, 0.96, r), 0.0, 1.0)
+				alpha = alpha * alpha * 0.44
+				img.set_pixel(x, y, Color(0.03, 0.04, 0.06, alpha))
+		var tex := ImageTexture.create_from_image(img)
+		_blob_shadow_mat = StandardMaterial3D.new()
+		_blob_shadow_mat.albedo_texture = tex
+		_blob_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_blob_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_blob_shadow_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		_blob_shadow_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	if _blob_shadow_quad == null:
+		_blob_shadow_quad = QuadMesh.new()
+		_blob_shadow_quad.size = Vector2(1.0, 1.0)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "BlobShadow"
+	mi.mesh = _blob_shadow_quad
+	mi.material_override = _blob_shadow_mat
+	mi.rotation.x = -PI * 0.5
+	mi.scale = Vector3(width, depth, 1.0)
+	mi.position = Vector3(0.0, y_height, 0.0)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
 
 
 static func _clean_export_filename(fname: String) -> String:

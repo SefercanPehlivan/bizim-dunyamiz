@@ -11,6 +11,7 @@ signal camera_preset_changed(preset_name: String)
 signal interaction_prompt_changed(prompt_text: String)
 
 const AvatarRigScript := preload("res://avatar_rig.gd")
+const AssetRegistry := preload("res://asset_registry.gd")
 
 const CAMERA_PRESETS: Array[Dictionary] = [
 	{"name": "Omuz Üstü", "pitch": -16.0, "zoom": 4.5},
@@ -83,6 +84,7 @@ var _playing_as_sevgilim: bool = false
 var _last_sync_anim: String = "idle"
 
 var _speech_timer: float = 0.0
+var _blob_shadow: MeshInstance3D = null
 
 
 func _ready() -> void:
@@ -108,6 +110,9 @@ func _ready() -> void:
 		Color(0.84, 0.91, 0.97), # Açık mavi-krem gömlek detayı
 		false
 	)
+
+	_blob_shadow = AssetRegistry.create_blob_shadow(0.92, 0.92, 0.022)
+	add_child(_blob_shadow)
 
 	if _speech_bubble != null:
 		_speech_bubble.visible = false
@@ -233,6 +238,9 @@ func _physics_process(delta: float) -> void:
 
 	_update_nearby_interactions()
 
+	if _blob_shadow != null:
+		_blob_shadow.visible = not is_driving
+
 	if is_driving and _car != null and is_instance_valid(_car):
 		if _car.has_method("set_input_blocked"):
 			_car.call("set_input_blocked", is_chat_open)
@@ -311,6 +319,8 @@ func _physics_process(delta: float) -> void:
 		var anim_state := "carry" if _is_carrying_partner else ("walk" if h_speed > 0.3 else "idle")
 		_last_sync_anim = "run" if (anim_state == "walk" and h_speed > 9.5) else anim_state
 		_avatar_rig.call("update_animation", anim_state, h_speed, delta)
+	if _blob_shadow != null:
+		_blob_shadow.visible = not is_driving
 
 
 func _apply_water_boundary(delta: float) -> void:

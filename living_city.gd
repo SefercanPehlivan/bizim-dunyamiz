@@ -440,6 +440,7 @@ func _spawn_pedestrians(footways: Array, adalar_pos: Vector2, doktorlar_pos: Vec
 		npc.name = "Yaya_%d" % (i + 1)
 		npc.add_to_group("interactive_npc")
 		npc_root.add_child(npc)
+		npc.add_child(AssetRegistry.create_blob_shadow(0.76, 0.76, 0.02))
 
 		var arm_r: Node3D = null
 		var leg_l: Node3D = null
@@ -717,6 +718,8 @@ func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos:
 		var is_dog: bool = bool(sp["is_dog"])
 		var c_idx: int = int(sp["col_idx"]) % fur_mats.size()
 		var s := 1.18 if is_dog else 0.78
+
+		pet.add_child(AssetRegistry.create_blob_shadow(0.50 if is_dog else 0.36, 0.68 if is_dog else 0.48, 0.018))
 
 		var body_root := Node3D.new()
 		pet.add_child(body_root)

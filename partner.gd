@@ -7,6 +7,7 @@ extends CharacterBody3D
 ## - Sohbet komutlarını ("gel", "bekle", "porsuk", "espark", "adalar", "kanatli") ve romantik etkileşimleri (H/K) destekler.
 
 const AvatarRigScript := preload("res://avatar_rig.gd")
+const AssetRegistry := preload("res://asset_registry.gd")
 
 enum PartnerMode {
 	FOLLOW = 0,
@@ -31,6 +32,7 @@ var _goto_target: Vector2 = Vector2.ZERO
 var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
 
 var _avatar_rig: Node3D
+var _blob_shadow: MeshInstance3D = null
 var _body_collision: CollisionShape3D
 var _speech_bubble: Label3D
 var _speech_timer: float = 0.0
@@ -82,6 +84,9 @@ func _build_nodes() -> void:
 		Color(0.95, 0.90, 0.80), # Krem detay
 		true
 	)
+
+	_blob_shadow = AssetRegistry.create_blob_shadow(0.86, 0.86, 0.022)
+	add_child(_blob_shadow)
 
 	_speech_bubble = Label3D.new()
 	_speech_bubble.name = "SpeechBubble"
@@ -411,6 +416,9 @@ func _physics_process(delta: float) -> void:
 		if _speech_timer <= 0.0 and _speech_bubble != null:
 			_speech_bubble.visible = false
 			_speech_bubble.text = ""
+
+	if _blob_shadow != null:
+		_blob_shadow.visible = (_mode != PartnerMode.IN_CAR and _mode != PartnerMode.CARRIED)
 
 	# Multiplayer aktifken gerçek ikinci oyuncunun konum, yön ve animasyonunu yumuşak takip et
 	if _network_controlled:

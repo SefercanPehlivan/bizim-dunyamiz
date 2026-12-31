@@ -63,6 +63,9 @@ func _ready() -> void:
 	_plates_root.name = "LicensePlates"
 	add_child(_plates_root)
 
+	var car_shadow := AssetRegistry.create_blob_shadow(2.35, 4.75, 0.032)
+	add_child(car_shadow)
+
 	_build_car_visuals("classic_yellow")
 	_rebuild_plates(2.24)
 	_setup_radio()

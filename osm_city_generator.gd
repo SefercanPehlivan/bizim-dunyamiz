@@ -63,6 +63,8 @@ var _ground_tex: ImageTexture
 
 var _wall_mats: Array[StandardMaterial3D] = []
 var _road_mats: Array[StandardMaterial3D] = []
+var _shop_glass_mat: StandardMaterial3D = null
+var _lamp_halo_mat: StandardMaterial3D = null
 var _water_shader_mat: ShaderMaterial = null
 var _lamp_glow_mat: StandardMaterial3D
 var _moving_glow_mats: Array[StandardMaterial3D] = []
@@ -193,6 +195,12 @@ func set_time_lighting(level: float) -> void:
 		_water_shader_mat.set_shader_parameter("time_level", level)
 	if _lamp_glow_mat != null:
 		_lamp_glow_mat.emission_energy_multiplier = 5.4 if level > 1.2 else (4.2 if lit else 1.3)
+	if _shop_glass_mat != null:
+		_shop_glass_mat.emission_enabled = lit
+		_shop_glass_mat.emission_energy_multiplier = 2.1 if level > 1.2 else (1.15 if lit else 0.0)
+	if _lamp_halo_mat != null:
+		var halo_alpha := clampf((level - 0.55) / 0.85, 0.0, 1.0) * 0.42
+		_lamp_halo_mat.albedo_color = Color(1.0, 0.84, 0.48, halo_alpha)
 	for gmat in _moving_glow_mats:
 		if gmat != null:
 			gmat.emission_energy_multiplier = 3.8 if level > 1.2 else (2.6 if lit else 0.35)
@@ -426,6 +434,8 @@ func _clear_previous_meshes() -> void:
 	_landmark_post_mat = null
 	_wall_mats.clear()
 	_road_mats.clear()
+	_shop_glass_mat = null
+	_lamp_halo_mat = null
 	_water_shader_mat = null
 	_lamp_glow_mat = null
 	_moving_glow_mats.clear()
@@ -472,6 +482,12 @@ func _build_city_from_data(data: Dictionary) -> void:
 
 	var shopfronts_st := SurfaceTool.new()
 	shopfronts_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var shop_glass_st := SurfaceTool.new()
+	shop_glass_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var balcony_st := SurfaceTool.new()
+	balcony_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var main_roads_st := SurfaceTool.new()
 	main_roads_st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -564,7 +580,7 @@ func _build_city_from_data(data: Dictionary) -> void:
 		var is_bridge := tags.has("bridge") and str(tags.get("bridge", "no")) != "no"
 
 		if tags.has("building"):
-			var cleaned_poly := _add_building(wall_sts, roofs_st, shopfronts_st, pts, tags, el_id)
+			var cleaned_poly := _add_building(wall_sts, roofs_st, shopfronts_st, shop_glass_st, balcony_st, pts, tags, el_id)
 			if cleaned_poly.size() >= 3:
 				building_count += 1
 				building_polys_all.append(cleaned_poly)
@@ -721,6 +737,16 @@ func _build_city_from_data(data: Dictionary) -> void:
 		var shop_mat := _make_standard_material(null, 0.72, 0.12, true, 0.25)
 		_commit_layer("DukkanVitrinleri", shopfronts_st, shop_mat, false)
 
+		var sg_mat := _make_standard_material(null, 0.18, 0.35, true, 0.55)
+		sg_mat.emission = Color(1.0, 0.78, 0.40)
+		sg_mat.emission_enabled = _golden_hour_enabled
+		sg_mat.emission_energy_multiplier = 1.4 if _golden_hour_enabled else 0.0
+		_shop_glass_mat = sg_mat
+		_commit_layer("DukkanCamVitrinleri", shop_glass_st, sg_mat, false)
+
+		var balc_mat := _make_standard_material(null, 0.80, 0.14, true, 0.15)
+		_commit_layer("ApartmanBalkonKlima", balcony_st, balc_mat, false)
+
 	if main_road_count > 0:
 		var main_road_mat := _make_standard_material(_main_road_tex, 0.98, 0.0, true, 0.05)
 		main_road_mat.albedo_color = Color(0.84, 0.84, 0.84)
@@ -778,10 +804,16 @@ func _build_city_from_data(data: Dictionary) -> void:
 		_porsuk_centerline
 	)
 
-	# Porsuk kıyısı korkulukları, renkli köprüler ve çift fenerli nostaljik lambalar
+	# Porsuk kıyısı korkulukları, renkli köprüler, çift fenerli nostaljik lambalar ve OSM hizalı sokak mobilyaları
 	var railing_count := _spawn_waterfront_railings(building_polys_all, building_aabbs)
 	var bridge_arch_count := _spawn_porsuk_bridges()
 	var lamp_count := _spawn_street_lamps(
+		tree_road_lines,
+		building_polys_all, building_aabbs,
+		blocked_segments,
+		bench_positions
+	)
+	_spawn_street_furniture_multimesh(
 		tree_road_lines,
 		building_polys_all, building_aabbs,
 		blocked_segments,
@@ -925,20 +957,95 @@ func _clean_polygon(raw_pts: PackedVector2Array) -> PackedVector2Array:
 	return poly
 
 
-func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfronts_st: SurfaceTool, raw_pts: PackedVector2Array, tags: Dictionary, way_id: int) -> PackedVector2Array:
+func _is_commercial_district(centroid: Vector2) -> bool:
+	var espark_c := _latlon_to_xz(39.7824, 30.5104)
+	var doktorlar_c := _latlon_to_xz(39.7793, 30.5122)
+	var adalar_c := _latlon_to_xz(39.7768, 30.5112)
+	return (
+		centroid.distance_squared_to(espark_c) < 115.0 * 115.0
+		or centroid.distance_squared_to(doktorlar_c) < 115.0 * 115.0
+		or centroid.distance_squared_to(adalar_c) < 105.0 * 105.0
+	)
+
+
+func _append_colored_box(st: SurfaceTool, center: Vector3, box_size: Vector3, yaw: float, col: Color) -> void:
+	var xform := Transform3D(Basis(Vector3.UP, yaw), center)
+	var hx := box_size.x * 0.5
+	var hy := box_size.y * 0.5
+	var hz := box_size.z * 0.5
+	var v000 := xform * Vector3(-hx, -hy, -hz)
+	var v100 := xform * Vector3(hx, -hy, -hz)
+	var v110 := xform * Vector3(hx, hy, -hz)
+	var v010 := xform * Vector3(-hx, hy, -hz)
+	var v001 := xform * Vector3(-hx, -hy, hz)
+	var v101 := xform * Vector3(hx, -hy, hz)
+	var v111 := xform * Vector3(hx, hy, hz)
+	var v011 := xform * Vector3(-hx, hy, hz)
+	var faces := [
+		[v001, v101, v111, v011],
+		[v100, v000, v010, v110],
+		[v101, v100, v110, v111],
+		[v000, v001, v011, v010],
+		[v011, v111, v110, v010],
+		[v000, v100, v101, v001],
+	]
+	for f in faces:
+		st.set_color(col)
+		st.add_vertex(f[0])
+		st.set_color(col)
+		st.add_vertex(f[1])
+		st.set_color(col)
+		st.add_vertex(f[2])
+		st.set_color(col)
+		st.add_vertex(f[0])
+		st.set_color(col)
+		st.add_vertex(f[2])
+		st.set_color(col)
+		st.add_vertex(f[3])
+
+
+func _add_building(
+	wall_sts: Array[SurfaceTool],
+	roofs_st: SurfaceTool,
+	shopfronts_st: SurfaceTool,
+	shop_glass_st: SurfaceTool,
+	balcony_st: SurfaceTool,
+	raw_pts: PackedVector2Array,
+	tags: Dictionary,
+	way_id: int
+) -> PackedVector2Array:
 	var poly := _clean_polygon(raw_pts)
 	if poly.size() < 3:
 		return PackedVector2Array()
 
+	var centroid := Vector2.ZERO
+	for p in poly:
+		centroid += p
+	centroid /= float(poly.size())
+
 	var h_id := _hash_way_id(way_id)
 	var height := _get_building_height(tags, way_id)
-	var style_idx := 0
-	if height >= 16.0 or (h_id % 6 == 3):
-		style_idx = 0 # 0: Modern cam/beton ofis-AVM
-	elif h_id % 2 == 0:
-		style_idx = 1 # 1: Sıcak sıvalı balkonlu apartman
+	var is_commercial := _is_commercial_district(centroid)
+
+	# Semt karakterine göre Eskişehir mimari stili:
+	# - Doktorlar/Adalar/Espark: modern geniş camlı cephe + zemin vitrin
+	# - Bağlar/Çarşı/Ara sokaklar: balkonlu Türk apartmanı (sıva / tuğla) + klima detayı
+	var style_idx := 1
+	if is_commercial:
+		if height >= 12.5 or (h_id % 3 == 0):
+			style_idx = 0 # Modern cam/beton
+		elif h_id % 3 == 1:
+			style_idx = 1 # Sıcak sıvalı şehir apartmanı
+		else:
+			style_idx = 2 # Dükkanlı tuğla cephe
 	else:
-		style_idx = 2 # 2: Tuğla / dükkanlı Eskişehir cephesi
+		if height >= 18.0:
+			style_idx = 0
+		elif h_id % 3 != 2:
+			style_idx = 1 # Balkonlu Türk apartmanı (sıva)
+		else:
+			style_idx = 2 # Geleneksel tuğla / taş apartman
+
 	var walls_st: SurfaceTool = wall_sts[style_idx]
 	var is_modern_style := (style_idx == 0)
 	var wall_color := _get_building_wall_tint(way_id)
@@ -950,8 +1057,9 @@ func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfron
 	var tile_w := 8.0
 	var tile_h := 6.4
 	var v_bottom := height / tile_h
-	var parapet_h := 0.42 if is_modern_style else 0.34
-	var has_shopfront := (h_id % 3 != 0) and height >= 6.0
+	var parapet_h := 0.44 if is_modern_style else 0.36
+	var has_shopfront := (is_commercial or (h_id % 3 == 0)) and height >= 6.0
+	var has_balconies := (not is_modern_style) and height >= 6.4 and ((not is_commercial) or (h_id % 2 == 0))
 	var shop_palette := [
 		Color(0.68, 0.18, 0.20), # Kafe bordosu
 		Color(0.12, 0.50, 0.52), # Eskişehir turkuazı
@@ -960,11 +1068,10 @@ func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfron
 		Color(0.24, 0.48, 0.30), # Yeşil market/kafe
 	]
 	var awning_col: Color = shop_palette[(h_id >> 3) % shop_palette.size()]
-
-	var centroid := Vector2.ZERO
-	for p in poly:
-		centroid += p
-	centroid /= float(poly.size())
+	var slab_col := wall_color.darkened(0.10)
+	var rail_col := Color(0.18, 0.20, 0.22)
+	var ac_col := Color(0.86, 0.87, 0.85)
+	var shop_glass_col := Color(0.22, 0.28, 0.34)
 
 	for i in range(poly.size()):
 		var p0 := poly[i]
@@ -988,14 +1095,16 @@ func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfron
 		_add_triangle_uv_vc(walls_st, b0, b1, t1, uv_b0, uv_b1, uv_t1, wall_bottom_color, wall_bottom_color, wall_color)
 		_add_triangle_uv_vc(walls_st, b0, t1, t0, uv_b0, uv_t1, uv_t0, wall_bottom_color, wall_color, wall_color)
 
-		# Zemin kat dükkan vitrini + renkli tente çıkıntısı (yeterince uzun cephelerde)
+		var edge_dir := (p1 - p0) / edge_len
+		var out_n := Vector2(edge_dir.y, -edge_dir.x)
+		if out_n.dot((p0 + p1) * 0.5 - centroid) < 0.0:
+			out_n = -out_n
+		var edge_yaw := atan2(-edge_dir.y, edge_dir.x)
+
+		# Zemin kat vitrin camı (gece sıcak yanar) + renkli tente çıkıntısı
 		if has_shopfront and i < 2 and edge_len >= 5.5 and edge_len <= 32.0:
-			var edge_dir := (p1 - p0) / edge_len
-			var out_n := Vector2(edge_dir.y, -edge_dir.x)
-			if out_n.dot((p0 + p1) * 0.5 - centroid) < 0.0:
-				out_n = -out_n
-			var s0 := p0 + edge_dir * 0.6
-			var s1 := p1 - edge_dir * 0.6
+			var s0 := p0 + edge_dir * 0.65
+			var s1 := p1 - edge_dir * 0.65
 			var out_off := out_n * 0.95
 			var a0 := Vector3(s0.x, 3.15, s0.y)
 			var a1 := Vector3(s1.x, 3.15, s1.y)
@@ -1003,6 +1112,35 @@ func _add_building(wall_sts: Array[SurfaceTool], roofs_st: SurfaceTool, shopfron
 			var a3 := Vector3(s0.x + out_off.x, 2.75, s0.y + out_off.y)
 			_add_upward_triangle_uv(shopfronts_st, a0, a1, a2, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, awning_col)
 			_add_upward_triangle_uv(shopfronts_st, a0, a2, a3, Vector2.ZERO, Vector2.ONE, Vector2.DOWN, awning_col)
+			# Gece sıcak parlayan zemin kat vitrin camı
+			var g_off := out_n * 0.06
+			var gb0 := Vector3(s0.x + g_off.x, 0.35, s0.y + g_off.y)
+			var gb1 := Vector3(s1.x + g_off.x, 0.35, s1.y + g_off.y)
+			var gt1 := Vector3(s1.x + g_off.x, 2.72, s1.y + g_off.y)
+			var gt0 := Vector3(s0.x + g_off.x, 2.72, s0.y + g_off.y)
+			_add_triangle_uv(shop_glass_st, gb0, gb1, gt1, Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, shop_glass_col)
+			_add_triangle_uv(shop_glass_st, gb0, gt1, gt0, Vector2.ZERO, Vector2.ONE, Vector2.DOWN, shop_glass_col)
+
+		# Bağlar / Çarşı / Apartman çıkma balkonları, ince demir korkuluk ve dış cephe klima ünitesi
+		if has_balconies and i == 0 and edge_len >= 6.5 and edge_len <= 24.0:
+			var floors := mini(int(height / 3.2) - 1, 3)
+			var balc_w := clampf(edge_len * 0.34, 2.4, 4.2)
+			var mid2 := (p0 + p1) * 0.5
+			var balc_out := mid2 + out_n * 0.44
+			for fl in range(floors):
+				var fy := 3.25 + float(fl) * 3.2
+				if fy + 1.2 >= height:
+					break
+				# Balkon beton tabanı
+				_append_colored_box(balcony_st, Vector3(balc_out.x, fy, balc_out.y), Vector3(balc_w, 0.14, 0.88), edge_yaw, slab_col)
+				# İnce demir ön korkuluk bandı ve üst küpeşte
+				var rail_p := mid2 + out_n * 0.84
+				_append_colored_box(balcony_st, Vector3(rail_p.x, fy + 0.92, rail_p.y), Vector3(balc_w, 0.06, 0.06), edge_yaw, rail_col)
+				_append_colored_box(balcony_st, Vector3(rail_p.x, fy + 0.48, rail_p.y), Vector3(balc_w - 0.12, 0.72, 0.04), edge_yaw, rail_col.lightened(0.08))
+				# Klima dış ünitesi (ilk veya ikinci katta)
+				if fl == 0 and (h_id % 2 == 0):
+					var ac_p := mid2 + edge_dir * (balc_w * 0.5 + 0.55) + out_n * 0.20
+					_append_colored_box(balcony_st, Vector3(ac_p.x, fy + 0.55, ac_p.y), Vector3(0.68, 0.46, 0.26), edge_yaw, ac_col)
 
 		# Çatı saçak / çerçeve bandı
 		var r0 := Vector3(p0.x, height + parapet_h, p0.y)
@@ -1827,7 +1965,212 @@ func _spawn_street_lamps(
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mmi)
+
+	# Gece modunda her lambanın altına ağır OmniLight3D yerine hafif unshaded zemin ışık halesi (1 draw call)
+	var halo_sz := 64
+	var halo_img := Image.create_empty(halo_sz, halo_sz, false, Image.FORMAT_RGBA8)
+	var half_h := float(halo_sz) * 0.5
+	for hy in range(halo_sz):
+		for hx in range(halo_sz):
+			var dx := (float(hx) + 0.5 - half_h) / half_h
+			var dy := (float(hy) + 0.5 - half_h) / half_h
+			var r := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - smoothstep(0.05, 0.98, r), 0.0, 1.0)
+			halo_img.set_pixel(hx, hy, Color(1.0, 0.88, 0.58, a * a))
+	var halo_tex := ImageTexture.create_from_image(halo_img)
+
+	_lamp_halo_mat = StandardMaterial3D.new()
+	_lamp_halo_mat.albedo_texture = halo_tex
+	_lamp_halo_mat.albedo_color = Color(1.0, 0.84, 0.48, 0.35 if _golden_hour_enabled else 0.0)
+	_lamp_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_lamp_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_lamp_halo_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_lamp_halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var halo_quad := QuadMesh.new()
+	halo_quad.size = Vector2(5.8, 5.8)
+	halo_quad.material = _lamp_halo_mat
+
+	var halo_mm := MultiMesh.new()
+	halo_mm.transform_format = MultiMesh.TRANSFORM_3D
+	halo_mm.mesh = halo_quad
+	halo_mm.instance_count = accepted.size()
+	var flat_basis := Basis(Vector3.RIGHT, -PI * 0.5)
+	for i in range(accepted.size()):
+		var p := accepted[i]
+		halo_mm.set_instance_transform(i, Transform3D(flat_basis, Vector3(p.x, 0.098, p.y)))
+
+	var halo_mmi := MultiMeshInstance3D.new()
+	halo_mmi.name = "SokakLambaHaleleri"
+	halo_mmi.multimesh = halo_mm
+	halo_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(halo_mmi)
+
 	return accepted.size()
+
+
+func _create_trash_bin_mesh() -> Mesh:
+	var bin_path := AssetRegistry.find_model_slot("res://assets/props/street", "trash_bin")
+	if not bin_path.is_empty():
+		var ext_m := AssetRegistry.extract_shared_mesh(bin_path, 0.95)
+		if ext_m != null:
+			return ext_m
+	var body_mat := StandardMaterial3D.new()
+	body_mat.albedo_color = Color(0.11, 0.32, 0.28)
+	body_mat.roughness = 0.55
+	body_mat.metallic = 0.35
+	var lid_mat := StandardMaterial3D.new()
+	lid_mat.albedo_color = Color(0.22, 0.24, 0.26)
+	lid_mat.roughness = 0.45
+	lid_mat.metallic = 0.55
+	var batches: Dictionary = {}
+	_batch_cylinder(batches, body_mat, 0.22, 0.19, 0.78, 8, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.39, 0.0)))
+	_batch_cylinder(batches, lid_mat, 0.24, 0.24, 0.12, 8, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.84, 0.0)))
+	return _commit_batches_to_mesh(batches)
+
+
+func _create_cafe_table_set_mesh() -> Mesh:
+	var tbl_path := AssetRegistry.find_model_slot("res://assets/props/street", "cafe_table_set")
+	if not tbl_path.is_empty():
+		var ext_m := AssetRegistry.extract_shared_mesh(tbl_path, 0.85)
+		if ext_m != null:
+			return ext_m
+	var wood_mat := StandardMaterial3D.new()
+	wood_mat.albedo_color = Color(0.48, 0.30, 0.18)
+	wood_mat.roughness = 0.78
+	var iron_mat := StandardMaterial3D.new()
+	iron_mat.albedo_color = Color(0.16, 0.18, 0.20)
+	iron_mat.roughness = 0.50
+	iron_mat.metallic = 0.50
+	var batches: Dictionary = {}
+	_batch_cylinder(batches, iron_mat, 0.05, 0.18, 0.72, 6, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.36, 0.0)))
+	_batch_cylinder(batches, wood_mat, 0.44, 0.44, 0.06, 8, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.74, 0.0)))
+	for sx: float in [-0.66, 0.66]:
+		_batch_box(batches, wood_mat, Vector3(0.38, 0.06, 0.38), Transform3D(Basis.IDENTITY, Vector3(sx, 0.45, 0.0)))
+		_batch_box(batches, iron_mat, Vector3(0.06, 0.44, 0.36), Transform3D(Basis.IDENTITY, Vector3(sx + signf(sx) * 0.17, 0.68, 0.0)))
+		_batch_box(batches, iron_mat, Vector3(0.05, 0.44, 0.05), Transform3D(Basis.IDENTITY, Vector3(sx, 0.22, 0.0)))
+	return _commit_batches_to_mesh(batches)
+
+
+func _spawn_street_furniture_multimesh(
+	road_lines: Array[Dictionary],
+	building_polys: Array[PackedVector2Array],
+	building_aabbs: Array[Rect2],
+	blocked_segments: Array[Dictionary],
+	bench_positions: Array[Vector2]
+) -> void:
+	# 1) OSM ana cadde kaldırımları ve Porsuk kıyısı boyunca düzenli çöp kutuları (1 MultiMeshInstance3D)
+	var bin_pts: Array[Vector2] = []
+	for poly in _water_polys:
+		if poly.size() < 3:
+			continue
+		var accum := 0.0
+		for i in range(poly.size()):
+			var p0 := poly[i]
+			var p1 := poly[(i + 1) % poly.size()]
+			var seg_len := p0.distance_to(p1)
+			accum += seg_len
+			if accum >= 30.0 and seg_len > 1.0:
+				accum = 0.0
+				var dir := (p1 - p0) / seg_len
+				var nrm := Vector2(-dir.y, dir.x)
+				var mid := (p0 + p1) * 0.5
+				var out_pt := mid + nrm * 1.9
+				if _raw_point_in_water(out_pt):
+					out_pt = mid - nrm * 1.9
+				if not _raw_point_in_water(out_pt):
+					bin_pts.append(out_pt)
+
+	for road in road_lines:
+		var pts: PackedVector2Array = road["pts"]
+		var rw: float = float(road["width"])
+		var offset := rw * 0.5 + 1.35
+		var accum := 0.0
+		for i in range(pts.size() - 1):
+			var p0 := pts[i]
+			var p1 := pts[i + 1]
+			var seg_len := p0.distance_to(p1)
+			accum += seg_len
+			if accum >= 42.0 and seg_len > 1.0:
+				accum = 0.0
+				var dir := (p1 - p0) / seg_len
+				var nrm := Vector2(-dir.y, dir.x)
+				bin_pts.append((p0 + p1) * 0.5 - nrm * offset)
+
+	var accepted_bins: Array[Vector2] = []
+	for pt in bin_pts:
+		if accepted_bins.size() >= 65:
+			break
+		if not _point_in_bounds(pt, -6.0) or _is_point_near_bridge(pt, 2.0):
+			continue
+		if _is_point_blocked(pt, 0.7, building_polys, building_aabbs, _water_polys, _water_aabbs, blocked_segments):
+			continue
+		var too_close := false
+		for prev in accepted_bins:
+			if pt.distance_squared_to(prev) < 20.0 * 20.0:
+				too_close = true
+				break
+		if too_close:
+			continue
+		accepted_bins.append(pt)
+
+	if not accepted_bins.is_empty():
+		var b_mm := MultiMesh.new()
+		b_mm.transform_format = MultiMesh.TRANSFORM_3D
+		b_mm.mesh = _create_trash_bin_mesh()
+		b_mm.instance_count = accepted_bins.size()
+		for i in range(accepted_bins.size()):
+			var bp := accepted_bins[i]
+			b_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(bp.x, 0.02, bp.y)))
+		var b_mmi := MultiMeshInstance3D.new()
+		b_mmi.name = "CopKutulari"
+		b_mmi.multimesh = b_mm
+		b_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(b_mmi)
+
+	# 2) Porsuk kıyısı gezinti hattı boyunca düzenli kafe masa-sandalye takımları (1 MultiMeshInstance3D)
+	var table_xforms: Array[Transform3D] = []
+	if _porsuk_centerline.size() >= 4:
+		var accum := 0.0
+		for i in range(_porsuk_centerline.size() - 1):
+			if table_xforms.size() >= 22:
+				break
+			var p0 := _porsuk_centerline[i]
+			var p1 := _porsuk_centerline[i + 1]
+			var seg_len := p0.distance_to(p1)
+			accum += seg_len
+			if accum >= 18.0 and seg_len > 1.0:
+				accum = 0.0
+				var dir := (p1 - p0) / seg_len
+				var nrm := Vector2(-dir.y, dir.x)
+				var mid := (p0 + p1) * 0.5
+				var cand := mid - nrm * 13.5
+				if not _point_in_bounds(cand, -8.0) or _is_point_near_bridge(cand, 3.0):
+					continue
+				if _is_point_blocked(cand, 1.1, building_polys, building_aabbs, _water_polys, _water_aabbs, blocked_segments):
+					continue
+				var near_bench := false
+				for bpos in bench_positions:
+					if cand.distance_squared_to(bpos) < 9.0:
+						near_bench = true
+						break
+				if near_bench:
+					continue
+				var yaw := atan2(-dir.y, dir.x)
+				table_xforms.append(Transform3D(Basis(Vector3.UP, yaw), Vector3(cand.x, 0.02, cand.y)))
+
+	if not table_xforms.is_empty():
+		var t_mm := MultiMesh.new()
+		t_mm.transform_format = MultiMesh.TRANSFORM_3D
+		t_mm.mesh = _create_cafe_table_set_mesh()
+		t_mm.instance_count = table_xforms.size()
+		for i in range(table_xforms.size()):
+			t_mm.set_instance_transform(i, table_xforms[i])
+		var t_mmi := MultiMeshInstance3D.new()
+		t_mmi.name = "KiyiMasaTakimlari"
+		t_mmi.multimesh = t_mm
+		t_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(t_mmi)
 
 
 # --- Stilize Performans Dostu MultiMesh Ağaçlar ---
@@ -3344,13 +3687,14 @@ func _spawn_landmarks_and_cafes(
 			"color": col,
 		})
 
-	# Espark AVM modern cam/metal cephe (assets/landmarks/espark.* varsa otomatik yerini alır)
+	# Espark AVM, Haller Gençlik Merkezi ve Kanatlı AVM özel mimari silüetleri (assets/landmarks/*.glb varsa otomatik yerini alır)
 	_build_espark_hero(root, espark_pos, maxf(espark_y - 3.2, 13.5))
+	var haller_pos := _latlon_to_xz(39.7812, 30.5082)
+	_build_haller_hero(root, haller_pos)
+	_build_kanatli_hero(root, kanatli_pos, maxf(kanatli_y - 3.2, 13.0))
 
-	# Diğer ikonik Eskişehir yapı yuvaları (assets/landmarks/: haller, kanatli, masal_satosu, adalar_bridge, odunpazari_house, tram_stop, clock_tower)
+	# Diğer ikonik Eskişehir yapı yuvaları (assets/landmarks/: masal_satosu, adalar_bridge, odunpazari_house, tram_stop, clock_tower)
 	var extra_landmarks := [
-		{"slot": "kanatli", "pos": kanatli_pos, "size": 16.0},
-		{"slot": "haller", "pos": _latlon_to_xz(39.7812, 30.5082), "size": 14.0},
 		{"slot": "masal_satosu", "pos": _latlon_to_xz(39.7760, 30.5072), "size": 18.0},
 		{"slot": "adalar_bridge", "pos": adalar_pos + Vector2(0.0, 9.0), "size": 14.0},
 		{"slot": "odunpazari_house", "pos": _latlon_to_xz(39.7764, 30.5130), "size": 9.5},
@@ -3667,3 +4011,136 @@ func _build_espark_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> 
 	espark_lbl.shaded = false
 	espark_lbl.visibility_range_end = 260.0
 	espark.add_child(espark_lbl)
+
+
+func _build_haller_hero(parent: Node3D, center_xz: Vector2) -> void:
+	# Haller Gençlik Merkezi: tarihi taş-tuğla kemerli çarşı salonu, kiremit beşik çatı ve cam fener
+	var haller := Node3D.new()
+	haller.name = "HallerGenclikMerkezi_Hero"
+	haller.position = Vector3(center_xz.x, 0.0, center_xz.y)
+	parent.add_child(haller)
+
+	var custom_haller := AssetRegistry.find_model_slot("res://assets/landmarks", "haller")
+	if not custom_haller.is_empty():
+		var inst := AssetRegistry.instantiate_normalized(custom_haller, 12.0, false, false, true)
+		if inst != null:
+			haller.add_child(inst)
+			return
+
+	var stone_mat := StandardMaterial3D.new()
+	stone_mat.albedo_color = Color(0.84, 0.76, 0.64)
+	stone_mat.roughness = 0.90
+
+	var brick_trim := StandardMaterial3D.new()
+	brick_trim.albedo_color = Color(0.68, 0.34, 0.24)
+	brick_trim.roughness = 0.86
+
+	var warm_arch_glass := StandardMaterial3D.new()
+	warm_arch_glass.albedo_color = Color(0.18, 0.22, 0.26)
+	warm_arch_glass.roughness = 0.20
+	warm_arch_glass.emission_enabled = true
+	warm_arch_glass.emission = Color(1.0, 0.78, 0.40)
+	warm_arch_glass.emission_energy_multiplier = 2.0 if _golden_hour_enabled else 0.25
+	_moving_glow_mats.append(warm_arch_glass)
+
+	var roof_mat := StandardMaterial3D.new()
+	roof_mat.albedo_color = Color(0.72, 0.32, 0.22)
+	roof_mat.roughness = 0.88
+
+	var batches: Dictionary = {}
+	# Ana tarihi taş gövde + ritmik tuğla pilastrlar ve ışıklı kemer camları
+	_batch_box(batches, stone_mat, Vector3(22.0, 7.6, 13.0), Transform3D(Basis.IDENTITY, Vector3(0.0, 3.8, 0.0)))
+	for ax: float in [-8.0, -4.0, 0.0, 4.0, 8.0]:
+		_batch_box(batches, warm_arch_glass, Vector3(2.5, 4.6, 13.2), Transform3D(Basis.IDENTITY, Vector3(ax, 2.8, 0.0)))
+		_batch_box(batches, brick_trim, Vector3(2.8, 0.45, 13.4), Transform3D(Basis.IDENTITY, Vector3(ax, 5.25, 0.0)))
+	for px: float in [-10.6, -6.0, -2.0, 2.0, 6.0, 10.6]:
+		_batch_box(batches, brick_trim, Vector3(0.65, 7.8, 13.45), Transform3D(Basis.IDENTITY, Vector3(px, 3.9, 0.0)))
+	# Kiremit kırma çatı + merkezi cam ışıklık feneri
+	_batch_box(batches, roof_mat, Vector3(23.2, 0.45, 7.6), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(22.0)), Vector3(0.0, 8.8, 3.3)))
+	_batch_box(batches, roof_mat, Vector3(23.2, 0.45, 7.6), Transform3D(Basis(Vector3.RIGHT, deg_to_rad(-22.0)), Vector3(0.0, 8.8, -3.3)))
+	_batch_box(batches, warm_arch_glass, Vector3(12.0, 1.4, 3.4), Transform3D(Basis.IDENTITY, Vector3(0.0, 10.3, 0.0)))
+	_batch_box(batches, brick_trim, Vector3(12.6, 0.28, 3.9), Transform3D(Basis.IDENTITY, Vector3(0.0, 11.1, 0.0)))
+
+	var mi := MeshInstance3D.new()
+	mi.name = "HallerMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	haller.add_child(mi)
+
+	var lbl := Label3D.new()
+	lbl.text = "HALLER GENÇLİK MERKEZİ"
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.position = Vector3(0.0, 12.6, 0.0)
+	lbl.pixel_size = 0.011
+	lbl.font_size = 50
+	lbl.outline_size = 14
+	lbl.modulate = Color(1.0, 0.96, 0.86)
+	lbl.outline_modulate = Color(0.46, 0.18, 0.10)
+	lbl.shaded = false
+	lbl.visibility_range_end = 260.0
+	haller.add_child(lbl)
+
+
+func _build_kanatli_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> void:
+	# Kanatlı AVM: kademeli modern cam-turkuaz cephe ve gümüş yatay kuşaklar
+	var kanatli := Node3D.new()
+	kanatli.name = "KanatliAVM_Hero"
+	kanatli.position = Vector3(center_xz.x, 0.0, center_xz.y)
+	parent.add_child(kanatli)
+
+	var custom_kanatli := AssetRegistry.find_model_slot("res://assets/landmarks", "kanatli")
+	if not custom_kanatli.is_empty():
+		var inst := AssetRegistry.instantiate_normalized(custom_kanatli, maxf(height_m, 14.0), false, false, true)
+		if inst != null:
+			kanatli.add_child(inst)
+			return
+
+	var silver_mat := StandardMaterial3D.new()
+	silver_mat.albedo_color = Color(0.76, 0.79, 0.82)
+	silver_mat.roughness = 0.34
+	silver_mat.metallic = 0.58
+
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.albedo_color = Color(0.14, 0.30, 0.38)
+	glass_mat.roughness = 0.15
+	glass_mat.metallic = 0.45
+	glass_mat.emission_enabled = true
+	glass_mat.emission = Color(0.42, 0.82, 0.92)
+	glass_mat.emission_energy_multiplier = 1.6 if _golden_hour_enabled else 0.18
+	_moving_glow_mats.append(glass_mat)
+
+	var turq_accent := StandardMaterial3D.new()
+	turq_accent.albedo_color = Color(0.10, 0.62, 0.68)
+	turq_accent.emission_enabled = true
+	turq_accent.emission = Color(0.12, 0.76, 0.82)
+	turq_accent.emission_energy_multiplier = 2.6 if _golden_hour_enabled else 0.65
+	_moving_glow_mats.append(turq_accent)
+
+	var h := clampf(height_m, 13.0, 16.5)
+	var batches: Dictionary = {}
+	_batch_box(batches, glass_mat, Vector3(24.0, h, 14.0), Transform3D(Basis.IDENTITY, Vector3(0.0, h * 0.5, 0.0)))
+	# Yatay gümüş kat bantları ve köşe silindirik cam kule
+	for by: float in [3.6, 7.2, 10.8, h]:
+		_batch_box(batches, silver_mat, Vector3(24.6, 0.46, 14.6), Transform3D(Basis.IDENTITY, Vector3(0.0, by, 0.0)))
+	_batch_cylinder(batches, glass_mat, 4.2, 4.2, h + 1.6, 12, Transform3D(Basis.IDENTITY, Vector3(-11.0, (h + 1.6) * 0.5, 6.2)))
+	_batch_cylinder(batches, turq_accent, 4.35, 4.35, 0.42, 12, Transform3D(Basis.IDENTITY, Vector3(-11.0, h + 1.4, 6.2)))
+	_batch_box(batches, turq_accent, Vector3(24.8, 0.34, 0.34), Transform3D(Basis.IDENTITY, Vector3(0.0, h + 0.35, 7.25)))
+	_batch_box(batches, silver_mat, Vector3(11.0, 0.40, 3.8), Transform3D(Basis.IDENTITY, Vector3(1.5, 4.1, 8.6)))
+
+	var mi := MeshInstance3D.new()
+	mi.name = "KanatliMesh"
+	mi.mesh = _commit_batches_to_mesh(batches)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	kanatli.add_child(mi)
+
+	var lbl := Label3D.new()
+	lbl.text = "KANATLI AVM"
+	lbl.position = Vector3(1.5, h + 1.35, 7.35)
+	lbl.pixel_size = 0.020
+	lbl.font_size = 64
+	lbl.outline_size = 14
+	lbl.modulate = Color(0.95, 0.99, 1.0)
+	lbl.outline_modulate = Color(0.06, 0.42, 0.48)
+	lbl.shaded = false
+	lbl.visibility_range_end = 260.0
+	kanatli.add_child(lbl)
