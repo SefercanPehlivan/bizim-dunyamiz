@@ -41,11 +41,11 @@ var _plates_root: Node3D = null
 var _active_vehicle_id: String = "preset:classic_yellow"
 var _garage_entries: Array[Dictionary] = []
 
-# Araç radyosu (res://assets/music/*.mp3 / *.ogg)
+# Araç radyosu (res://assets/audio/music/ ve res://assets/music/ *.mp3 / *.ogg)
 var _radio_player: AudioStreamPlayer
 var _radio_tracks: Array[Dictionary] = [] # {name, path}
 var _radio_index: int = 0
-var _radio_on: bool = false
+var _radio_on: bool = true
 
 
 func _ready() -> void:
@@ -193,10 +193,29 @@ func _setup_radio() -> void:
 
 
 func _scan_music_folder() -> void:
-	var known := PackedStringArray([
+	_radio_tracks.clear()
+	var seen_paths: Dictionary = {}
+	var known_audio_music := PackedStringArray([
+		"mp3indirdur-Yalin-Benimki",
+		"mp3indirdur-Yalin-Kucugum",
+		"mp3indirdur-Yalin-Tatliyla-Balla",
+	])
+	var known_legacy := PackedStringArray([
 		"song_1", "song_2", "song_3", "sarki_1", "sarki_2", "sarki_3", "radyo", "music",
 	])
-	_radio_tracks = AssetRegistry.scan_audio("res://assets/music", known)
+	for entry in AssetRegistry.scan_audio("res://assets/audio/music", known_audio_music):
+		var p := str(entry["path"])
+		if not seen_paths.has(p):
+			seen_paths[p] = true
+			var clean_nm := str(entry["name"]).replace("mp3indirdur-", "").replace("-", " ").strip_edges()
+			_radio_tracks.append({"name": clean_nm, "path": p})
+	for entry in AssetRegistry.scan_audio("res://assets/music", known_legacy):
+		var p := str(entry["path"])
+		if not seen_paths.has(p):
+			seen_paths[p] = true
+			var clean_nm := str(entry["name"]).replace("mp3indirdur-", "").replace("-", " ").strip_edges()
+			_radio_tracks.append({"name": clean_nm, "path": p})
+	print("[Radyo] %d şarkı yüklendi" % _radio_tracks.size())
 
 
 func toggle_radio() -> void:
@@ -236,7 +255,8 @@ func _play_current_track() -> void:
 		return
 	var track: Dictionary = _radio_tracks[_radio_index % _radio_tracks.size()]
 	var path: String = str(track["path"])
-	var stream := AssetRegistry.load_audio_stream(path, false)
+	var single_loop := (_radio_tracks.size() == 1)
+	var stream := AssetRegistry.load_audio_stream(path, single_loop)
 	if stream != null:
 		_radio_player.stream = stream
 		_radio_player.play()

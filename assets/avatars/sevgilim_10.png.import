@@ -2,19 +2,19 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dsesnjoiheb7m"
-path="res://.godot/imported/sevgilim_10.jpg-2a4fec296433de50111df89f225da95a.ctex"
+uid="uid://bjjjl68vuaath"
+path="res://.godot/imported/sevgilim_10.png-82ef308929ffa8b009a29c3588f06c02.ctex"
 metadata={
 "vram_texture": false
 }
 generator_parameters={
-"md5": "339ea10cd30f09c3fff61470ad1ce317"
+"md5": "fc3b8625f36fa7d8c78ad82358cf0664"
 }
 
 [deps]
 
-source_file="res://assets/avatars/sevgilim_10.jpg"
-dest_files=["res://.godot/imported/sevgilim_10.jpg-2a4fec296433de50111df89f225da95a.ctex"]
+source_file="res://assets/avatars/sevgilim_10.png"
+dest_files=["res://.godot/imported/sevgilim_10.png-82ef308929ffa8b009a29c3588f06c02.ctex"]
 
 [params]
 
