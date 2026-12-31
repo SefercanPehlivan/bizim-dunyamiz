@@ -2,25 +2,23 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dkmjv85oikprl"
-path.s3tc="res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.s3tc.ctex"
-path.etc2="res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.etc2.ctex"
+uid="uid://bavlfa2byn7ry"
+path="res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
-"md5": "86859175b36ce3339cb1f721ff60a99f"
+"md5": "59128aaca4259d59b033ed121946b1d1"
 }
 
 [deps]
 
 source_file="res://assets/avatars/ben_0.jpg"
-dest_files=["res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.s3tc.ctex", "res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.etc2.ctex"]
+dest_files=["res://.godot/imported/ben_0.jpg-ca6cbe34dd2e5bde3faad0d64c677366.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=0
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -42,4 +40,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=0
+detect_3d/compress_to=1

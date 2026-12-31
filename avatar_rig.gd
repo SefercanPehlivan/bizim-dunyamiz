@@ -161,13 +161,15 @@ func _try_load_glb(glb_path: String, target_height: float) -> bool:
 	# glTF 2.0 (Avaturn / Mixamo) avatarları +Z yönüne bakar; Godot -Z ileri yönüne hizala
 	_glb_root.rotation.y = PI
 
-	# Boy ve zemin hizalama (AABB)
+	# Dönüşümler dahil gerçek AABB ile boy, merkez (XZ) ve zemin (y = 0) hizalama
 	var bounds := _compute_merged_aabb(_glb_root)
 	if bounds.size.y > 0.05:
 		var scale_f := target_height / bounds.size.y
 		_glb_root.scale = Vector3(scale_f, scale_f, scale_f)
-		_glb_base_y = -bounds.position.y * scale_f
-		_glb_root.position.y = _glb_base_y
+		var final_bounds := _compute_merged_aabb(_glb_root, _glb_root.transform)
+		var center := final_bounds.get_center()
+		_glb_base_y = -final_bounds.position.y
+		_glb_root.position = Vector3(-center.x, _glb_base_y, -center.z)
 
 	# AnimationPlayer bul ve varsa hazır animasyonları eşleştir
 	_anim_player = _find_animation_player(_glb_root)
@@ -563,23 +565,28 @@ func _apply_procedural_skeleton_pose(state: String, move_speed: float, delta: fl
 		_glb_root.position.y = goal_y if immediate else lerpf(_glb_root.position.y, goal_y, blend)
 
 
-func _compute_merged_aabb(node: Node3D) -> AABB:
+func _compute_merged_aabb(node: Node3D, parent_xf: Transform3D = Transform3D.IDENTITY) -> AABB:
 	var has_any := false
 	var merged := AABB()
-	var stack: Array[Node] = [node]
+	var stack: Array[Dictionary] = [{"node": node, "xf": parent_xf}]
 	while not stack.is_empty():
-		var cur: Node = stack.pop_back()
+		var item: Dictionary = stack.pop_back()
+		var cur: Node = item["node"]
+		var xf: Transform3D = item["xf"]
 		if cur is MeshInstance3D:
 			var mi := cur as MeshInstance3D
 			if mi.mesh != null:
 				var aabb := mi.mesh.get_aabb()
-				if not has_any:
-					merged = aabb
-					has_any = true
-				else:
-					merged = merged.merge(aabb)
+				for ci in range(8):
+					var corner := xf * aabb.get_endpoint(ci)
+					if not has_any:
+						merged = AABB(corner, Vector3.ZERO)
+						has_any = true
+					else:
+						merged = merged.expand(corner)
 		for ch in cur.get_children():
-			stack.append(ch)
+			if ch is Node3D:
+				stack.append({"node": ch, "xf": xf * (ch as Node3D).transform})
 	return merged
 
 

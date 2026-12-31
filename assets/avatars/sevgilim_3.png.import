@@ -2,25 +2,23 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://cyvpjvs2pgcsc"
-path.s3tc="res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.s3tc.ctex"
-path.etc2="res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.etc2.ctex"
+uid="uid://b4qm4wdv6hw52"
+path="res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc", "etc2_astc"],
-"vram_texture": true
+"vram_texture": false
 }
 generator_parameters={
-"md5": "bf2f0c7a869a4db33202b83686c3fc98"
+"md5": "bb843925a522edbfe48cd4ea0a086975"
 }
 
 [deps]
 
 source_file="res://assets/avatars/sevgilim_3.png"
-dest_files=["res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.s3tc.ctex", "res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.etc2.ctex"]
+dest_files=["res://.godot/imported/sevgilim_3.png-38fdba798260d9c274092dc46f8c463c.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=0
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -42,4 +40,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=0
+detect_3d/compress_to=1

@@ -9,6 +9,7 @@ extends CanvasLayer
 ## - Üst-ortada dinamik sokak / cadde ismi şeridi (OSM name etiketi)
 
 const TouchControlsScript := preload("res://touch_controls.gd")
+const WinterEventScript := preload("res://winter_event.gd")
 
 enum GraphicsMode {
 	FAST = 0,
@@ -118,7 +119,10 @@ var _memory_panel: PanelContainer
 var _memory_title_lbl: Label
 var _memory_body_lbl: Label
 var _boat_toggle_btn: Button
+var _new_year_btn: Button
+var _countdown_label: Label
 var _magic_world_connected: bool = false
+var _winter_event_connected: bool = false
 
 
 func _ready() -> void:
@@ -172,6 +176,8 @@ func _process(delta: float) -> void:
 		_update_street_hud()
 		if not _magic_world_connected:
 			_try_connect_magic_world()
+		if not _winter_event_connected:
+			_try_connect_winter_event()
 
 	# 24 saatlik dinamik gün döngüsü akışı
 	if _auto_time_flow:
@@ -300,6 +306,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif ke.physical_keycode == KEY_G:
 		_cycle_graphics_profile()
+		get_viewport().set_input_as_handled()
+	elif ke.keycode == KEY_F9:
+		if _player != null and _player.has_method("trigger_new_year_celebration"):
+			_player.call("trigger_new_year_celebration", true)
 		get_viewport().set_input_as_handled()
 
 
@@ -1188,6 +1198,26 @@ func _try_connect_magic_world() -> void:
 		mw.call("set_night_factor", _get_night_factor())
 
 
+func _try_connect_winter_event() -> void:
+	if _living_city == null or not _living_city.has_method("get_winter_event"):
+		return
+	var we: Node = _living_city.call("get_winter_event")
+	if we == null:
+		return
+	_winter_event_connected = true
+	if we.has_signal("new_year_card_requested"):
+		we.connect("new_year_card_requested", _on_memory_card_requested)
+	if we.has_signal("countdown_updated"):
+		we.connect("countdown_updated", _on_countdown_updated)
+
+
+func _on_countdown_updated(text_str: String, active: bool) -> void:
+	if _countdown_label == null:
+		return
+	_countdown_label.text = text_str
+	_countdown_label.visible = active and not text_str.is_empty()
+
+
 func _on_memory_card_requested(title: String, body: String) -> void:
 	if _memory_panel == null:
 		return
@@ -1274,6 +1304,17 @@ func _build_ui() -> void:
 			_time_popover.visible = not _time_popover.visible
 	)
 	_top_btns.add_child(_clock_button)
+
+	if WinterEventScript.WINTER_EVENT_ENABLED:
+		_new_year_btn = Button.new()
+		_new_year_btn.text = "🎆 2027"
+		_new_year_btn.focus_mode = Control.FOCUS_NONE
+		_new_year_btn.add_theme_font_size_override("font_size", 12)
+		_new_year_btn.pressed.connect(func() -> void:
+			if _player != null and _player.has_method("trigger_new_year_celebration"):
+				_player.call("trigger_new_year_celebration", true)
+		)
+		_top_btns.add_child(_new_year_btn)
 
 	_help_button = Button.new()
 	_help_button.text = "[?] Tuşlar"
@@ -1878,6 +1919,23 @@ func _build_ui() -> void:
 	mem_close.add_theme_font_size_override("font_size", 13)
 	mem_close.pressed.connect(func() -> void: _memory_panel.visible = false)
 	mem_vb.add_child(mem_close)
+
+	# 2027 Geri Sayım & Kutlama Overlay (10..1 -> MUTLU YILLAR 2027!)
+	_countdown_label = Label.new()
+	_countdown_label.name = "CountdownLabel"
+	_countdown_label.visible = false
+	_countdown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_countdown_label.anchor_left = 0.0
+	_countdown_label.anchor_right = 1.0
+	_countdown_label.anchor_top = 0.20
+	_countdown_label.anchor_bottom = 0.44
+	_countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_countdown_label.add_theme_font_size_override("font_size", 58)
+	_countdown_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.42))
+	_countdown_label.add_theme_color_override("font_outline_color", Color(0.55, 0.10, 0.28))
+	_countdown_label.add_theme_constant_override("outline_size", 10)
+	add_child(_countdown_label)
 
 
 # ==============================================================================

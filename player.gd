@@ -80,6 +80,8 @@ var _nearby_pier: Node3D = null
 var _nearby_interior_door: Node3D = null
 var _nearby_interior_exit: Node3D = null
 var _nearby_memory: Node3D = null
+var _nearby_winter_gift: Node3D = null
+var _nearby_snowball: Node3D = null
 var _nearby_npc: Node3D = null
 var _nearby_pet: Node3D = null
 var _last_prompt: String = ""
@@ -175,6 +177,12 @@ func _on_remote_interaction(kind: String) -> void:
 		_spawn_heart_particles(global_position + Vector3(0.0, 1.8, 0.0), 5, false)
 		if _city_audio != null and _city_audio.has_method("play_interaction_chime"):
 			_city_audio.call("play_interaction_chime")
+	elif kind == "new_year_2027":
+		trigger_new_year_celebration(false)
+	elif kind == "snowball":
+		var we := _get_winter_event()
+		if we != null and we.has_method("throw_snowball") and _partner != null and is_instance_valid(_partner):
+			we.call("throw_snowball", _partner.global_position, global_position)
 
 
 func _notification(what: int) -> void:
@@ -427,6 +435,21 @@ func _get_magic_world() -> Node:
 	return null
 
 
+func _get_winter_event() -> Node:
+	if _living_city != null and _living_city.has_method("get_winter_event"):
+		return _living_city.call("get_winter_event")
+	return null
+
+
+func trigger_new_year_celebration(broadcast_mp: bool = true) -> void:
+	var we := _get_winter_event()
+	if we == null or not we.has_method("start_new_year_celebration"):
+		return
+	we.call("start_new_year_celebration")
+	if broadcast_mp and _mp != null and _mp.has_method("send_interaction"):
+		_mp.call("send_interaction", "new_year_2027")
+
+
 func _apply_cockpit_camera() -> void:
 	if _car == null or not is_instance_valid(_car) or not _car.has_method("get_cockpit_camera_transform"):
 		_apply_camera_transform()
@@ -539,6 +562,11 @@ func teleport_to(world_xz: Vector2) -> void:
 func show_speech_bubble(message: String) -> void:
 	var clean := message.strip_edges()
 	if clean.is_empty():
+		return
+
+	var low_clean := clean.to_lower()
+	if low_clean == "/yeniyil" or low_clean == "/yeniyıl" or low_clean == "/2027":
+		trigger_new_year_celebration(true)
 		return
 
 	# Partner sohbet komutlarını kontrol et
@@ -726,6 +754,8 @@ func _update_nearby_interactions() -> void:
 		_nearby_interior_door = _find_nearest_in_group("interactive_interior_door", 3.2)
 		_nearby_interior_exit = _find_nearest_in_group("interactive_interior_exit", 3.2)
 		_nearby_memory = _find_nearest_in_group("interactive_memory", 3.0)
+		_nearby_winter_gift = _find_nearest_in_group("interactive_winter_gift", 3.0)
+		_nearby_snowball = _find_nearest_in_group("interactive_snowball", 3.2)
 		_nearby_pet = _find_nearest_in_group("interactive_pet", 2.4)
 		_nearby_npc = _find_nearest_in_group("interactive_npc", 2.6)
 
@@ -750,6 +780,10 @@ func _update_nearby_interactions() -> void:
 			parts.append("[E] Sıcak Kafe / Odaya Gir")
 		elif _nearby_pier != null:
 			parts.append("[E] Gondol / Ördek Botuna Bin")
+		elif _nearby_winter_gift != null:
+			parts.append("[E] Sürpriz Hediyeyi Aç 🎁")
+		elif _nearby_snowball != null:
+			parts.append("[E] Kartopu At & Sıcak Çikolata ⛄")
 		elif _nearby_memory != null:
 			parts.append("[E] Anı Noktasına Bak")
 		elif _nearby_salep != null:
@@ -813,6 +847,22 @@ func _handle_context_e_interaction() -> void:
 
 	if _nearby_pier != null and mw != null and mw.has_method("start_boat_ride"):
 		_enter_boat(mw)
+		return
+
+	var we := _get_winter_event()
+	if _nearby_winter_gift != null and we != null and we.has_method("open_surprise_gift"):
+		we.call("open_surprise_gift")
+		_spawn_heart_particles(global_position + Vector3(0.0, 1.85, 0.0), 8, true)
+		return
+
+	if _nearby_snowball != null and we != null and we.has_method("throw_snowball"):
+		var target_p := _partner.global_position if (_partner != null and is_instance_valid(_partner)) else (global_position - global_transform.basis.z * 5.0)
+		we.call("throw_snowball", global_position, target_p)
+		show_speech_bubble("Kartopu geliyor & sıcak çikolata! ⛄☕")
+		if _partner != null and is_instance_valid(_partner) and _partner.has_method("warm_up"):
+			_partner.call("warm_up", "Hey kartopu! Sıcak çikolata süper ☕❄️")
+		if _mp != null and _mp.has_method("send_interaction"):
+			_mp.call("send_interaction", "snowball")
 		return
 
 	if _nearby_memory != null and mw != null and mw.has_method("trigger_memory_spot"):

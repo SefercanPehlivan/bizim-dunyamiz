@@ -2,6 +2,7 @@ extends Node3D
 
 const AssetRegistry := preload("res://asset_registry.gd")
 const MagicWorldScript := preload("res://magic_world.gd")
+const WinterEventScript := preload("res://winter_event.gd")
 
 ## Yaşayan & Nefes Alan Eskişehir Modülü (GT 420M / 4 GB RAM / WebGL dostu - Batched Mesh):
 ## - 18 selamlaşan Eskişehir yayası (paylaşılan materyal + birleştirilmiş gövde/baş mesh)
@@ -33,6 +34,7 @@ const NPC_LINES: PackedStringArray = [
 @onready var _car: Node3D = get_node_or_null("../EskisehirCar") as Node3D
 
 var _magic_world: Node3D = null
+var _winter_event: Node3D = null
 
 var _npcs: Array[Dictionary] = []
 var _ducks: Array[Dictionary] = []
@@ -70,6 +72,10 @@ func get_magic_world() -> Node3D:
 	return _magic_world
 
 
+func get_winter_event() -> Node3D:
+	return _winter_event
+
+
 func set_time_lighting(level: float) -> void:
 	_time_level = level
 	var mult := 4.4 if level > 1.2 else (2.8 if level >= 0.5 else 1.2)
@@ -78,6 +84,8 @@ func set_time_lighting(level: float) -> void:
 			m.emission_energy_multiplier = mult
 	if _magic_world != null and _magic_world.has_method("set_time_lighting"):
 		_magic_world.call("set_time_lighting", level)
+	if _winter_event != null and _winter_event.has_method("set_time_lighting"):
+		_winter_event.call("set_time_lighting", level)
 
 
 func set_night_factor(night_f: float) -> void:
@@ -161,6 +169,13 @@ func _on_city_data_ready(data: Dictionary) -> void:
 	_magic_world.name = "MagicWorld"
 	add_child(_magic_world)
 	_magic_world.call("setup_world", _city_gen, self, _player, _partner, data)
+
+	_winter_event = null
+	if WinterEventScript.WINTER_EVENT_ENABLED:
+		_winter_event = WinterEventScript.new()
+		_winter_event.name = "WinterEvent"
+		add_child(_winter_event)
+		_winter_event.call("setup_event", _city_gen, _player, _partner, _city_audio, data)
 
 	set_time_lighting(_time_level)
 	set_clock_hour(_clock_hour)
