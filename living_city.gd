@@ -1,6 +1,7 @@
 extends Node3D
 
 const AssetRegistry := preload("res://asset_registry.gd")
+const MagicWorldScript := preload("res://magic_world.gd")
 
 ## Yaşayan & Nefes Alan Eskişehir Modülü (GT 420M / 4 GB RAM / WebGL dostu - Batched Mesh):
 ## - 18 selamlaşan Eskişehir yayası (paylaşılan materyal + birleştirilmiş gövde/baş mesh)
@@ -28,7 +29,10 @@ const NPC_LINES: PackedStringArray = [
 @onready var _city_gen: Node = get_node_or_null("../CityGenerator")
 @onready var _city_audio: Node = get_node_or_null("../CityAudio")
 @onready var _player: Node3D = get_node_or_null("../Player") as Node3D
+@onready var _partner: Node3D = get_node_or_null("../Partner") as Node3D
 @onready var _car: Node3D = get_node_or_null("../EskisehirCar") as Node3D
+
+var _magic_world: Node3D = null
 
 var _npcs: Array[Dictionary] = []
 var _ducks: Array[Dictionary] = []
@@ -62,12 +66,23 @@ func _ready() -> void:
 				_on_city_data_ready(existing)
 
 
+func get_magic_world() -> Node3D:
+	return _magic_world
+
+
 func set_time_lighting(level: float) -> void:
 	_time_level = level
 	var mult := 4.4 if level > 1.2 else (2.8 if level >= 0.5 else 1.2)
 	for m in _glow_mats:
 		if m != null:
 			m.emission_energy_multiplier = mult
+	if _magic_world != null and _magic_world.has_method("set_time_lighting"):
+		_magic_world.call("set_time_lighting", level)
+
+
+func set_night_factor(night_f: float) -> void:
+	if _magic_world != null and _magic_world.has_method("set_night_factor"):
+		_magic_world.call("set_night_factor", night_f)
 
 
 func set_clock_hour(hour: float) -> void:
@@ -141,6 +156,11 @@ func _on_city_data_ready(data: Dictionary) -> void:
 	_spawn_street_musician(adalar_pos)
 	_spawn_christmas_tree(espark_pos + Vector2(0.0, 26.5))
 	_spawn_sky_objects()
+
+	_magic_world = MagicWorldScript.new()
+	_magic_world.name = "MagicWorld"
+	add_child(_magic_world)
+	_magic_world.call("setup_world", _city_gen, self, _player, _partner, data)
 
 	set_time_lighting(_time_level)
 	set_clock_hour(_clock_hour)
@@ -990,6 +1010,25 @@ func _spawn_porsuk_cafes(adalar_pos: Vector2) -> void:
 		cafe.set_meta("seat_b", Vector3(pos2.x + 0.85, 0.26, pos2.y))
 		cafe.set_meta("yaw_b", PI * 0.5)
 		cafe.set_meta("stand_pos", Vector3(pos2.x, 0.15, pos2.y + 1.45))
+
+		# İlk kafedeki 2 kahve fincanından yükselen hafif sıcak kahve buharı
+		if i == 0:
+			var coffee_steam := CPUParticles3D.new()
+			coffee_steam.position = Vector3(0.0, 0.94, 0.0)
+			coffee_steam.amount = 10
+			coffee_steam.lifetime = 1.4
+			coffee_steam.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+			coffee_steam.emission_box_extents = Vector3(0.28, 0.04, 0.06)
+			coffee_steam.gravity = Vector3(0.0, 0.35, 0.0)
+			var cmesh := BoxMesh.new()
+			cmesh.size = Vector3(0.06, 0.06, 0.06)
+			var cmat := StandardMaterial3D.new()
+			cmat.albedo_color = Color(0.98, 0.96, 0.94, 0.45)
+			cmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			cmesh.material = cmat
+			coffee_steam.mesh = cmesh
+			cafe.add_child(coffee_steam)
 
 
 func _spawn_kestaneci_stall(adalar_pos: Vector2) -> void:

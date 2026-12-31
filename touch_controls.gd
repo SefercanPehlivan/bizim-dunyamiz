@@ -10,6 +10,7 @@ extends Control
 
 signal action_pressed(action_key: String)
 signal camera_dragged(relative: Vector2)
+signal pinch_zoomed(delta_zoom: float)
 
 var move_vector: Vector2 = Vector2.ZERO
 
@@ -19,6 +20,8 @@ var _action_grid: GridContainer
 var _action_buttons: Array[Button] = []
 var _top_bar: HBoxContainer
 var _top_buttons: Array[Button] = []
+var _cam_touches: Dictionary = {} # finger_id -> Vector2
+var _prev_pinch_dist: float = 0.0
 var _cam_touch_id: int = -1
 var _last_cam_pos: Vector2 = Vector2.ZERO
 
@@ -244,14 +247,33 @@ func _on_cam_zone_input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenTouch:
 		var st := event as InputEventScreenTouch
-		if st.pressed and _cam_touch_id == -1:
-			_cam_touch_id = st.index
-			_last_cam_pos = st.position
-		elif not st.pressed and st.index == _cam_touch_id:
-			_cam_touch_id = -1
+		if st.pressed:
+			_cam_touches[st.index] = st.position
+			if _cam_touches.size() == 2:
+				var pts := _cam_touches.values()
+				_prev_pinch_dist = (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			elif _cam_touches.size() == 1:
+				_cam_touch_id = st.index
+				_last_cam_pos = st.position
+		else:
+			_cam_touches.erase(st.index)
+			if st.index == _cam_touch_id:
+				_cam_touch_id = -1
+			if _cam_touches.size() < 2:
+				_prev_pinch_dist = 0.0
 	elif event is InputEventScreenDrag:
 		var sd := event as InputEventScreenDrag
-		if sd.index == _cam_touch_id:
+		if _cam_touches.has(sd.index):
+			_cam_touches[sd.index] = sd.position
+		if _cam_touches.size() == 2:
+			var pts := _cam_touches.values()
+			var cur_dist := (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			if _prev_pinch_dist > 1.0:
+				var diff := _prev_pinch_dist - cur_dist
+				if absf(diff) > 0.5:
+					pinch_zoomed.emit(diff * 0.022)
+			_prev_pinch_dist = cur_dist
+		elif _cam_touches.size() == 1 and sd.index == _cam_touch_id:
 			camera_dragged.emit(sd.relative)
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

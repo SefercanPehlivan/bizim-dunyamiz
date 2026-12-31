@@ -114,6 +114,11 @@ var _wardrobe_player_list: VBoxContainer
 var _wardrobe_partner_list: VBoxContainer
 var _chat_panel: PanelContainer
 var _chat_input: LineEdit
+var _memory_panel: PanelContainer
+var _memory_title_lbl: Label
+var _memory_body_lbl: Label
+var _boat_toggle_btn: Button
+var _magic_world_connected: bool = false
 
 
 func _ready() -> void:
@@ -165,6 +170,8 @@ func _process(delta: float) -> void:
 	if _street_poll_accum >= 0.25:
 		_street_poll_accum = 0.0
 		_update_street_hud()
+		if not _magic_world_connected:
+			_try_connect_magic_world()
 
 	# 24 saatlik dinamik gün döngüsü akışı
 	if _auto_time_flow:
@@ -239,6 +246,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if ke.keycode == KEY_ESCAPE:
 		if chat_open:
 			_close_chat()
+			get_viewport().set_input_as_handled()
+		elif _memory_panel != null and _memory_panel.visible:
+			_memory_panel.visible = false
 			get_viewport().set_input_as_handled()
 		elif mp_open:
 			_set_mp_menu_open(false)
@@ -541,6 +551,8 @@ func _apply_time_atmosphere() -> void:
 			_living_city.call("set_time_lighting", time_lit_level)
 		if _living_city.has_method("set_clock_hour"):
 			_living_city.call("set_clock_hour", _clock_hours)
+		if _living_city.has_method("set_night_factor"):
+			_living_city.call("set_night_factor", night_f)
 
 	if _car != null and _car.has_method("set_golden_hour_mode"):
 		_car.call("set_golden_hour_mode", time_lit_level >= 0.45)
@@ -1140,6 +1152,57 @@ func _layout_all_ui() -> void:
 		_wardrobe_panel.offset_top = -h * 0.5
 		_wardrobe_panel.offset_bottom = h * 0.5
 
+	if _memory_panel != null:
+		var w := minf(430.0, max_w)
+		var h := minf(210.0, max_h)
+		_memory_panel.offset_left = -w * 0.5
+		_memory_panel.offset_right = w * 0.5
+		_memory_panel.offset_top = -h * 0.5
+		_memory_panel.offset_bottom = h * 0.5
+
+	if _boat_toggle_btn != null:
+		var bw := minf(240.0, vp.x - ins_l - ins_r - 20.0)
+		var b_bot: float = ins_b + (214.0 if (touch_on and is_portrait) else 120.0)
+		_boat_toggle_btn.anchor_left = 0.5
+		_boat_toggle_btn.anchor_right = 0.5
+		_boat_toggle_btn.anchor_top = 1.0
+		_boat_toggle_btn.anchor_bottom = 1.0
+		_boat_toggle_btn.offset_left = -bw * 0.5
+		_boat_toggle_btn.offset_right = bw * 0.5
+		_boat_toggle_btn.offset_bottom = -b_bot
+		_boat_toggle_btn.offset_top = -(b_bot + 38.0)
+
+
+func _try_connect_magic_world() -> void:
+	if _living_city == null or not _living_city.has_method("get_magic_world"):
+		return
+	var mw: Node = _living_city.call("get_magic_world")
+	if mw == null:
+		return
+	_magic_world_connected = true
+	if mw.has_signal("memory_card_requested"):
+		mw.connect("memory_card_requested", _on_memory_card_requested)
+	if mw.has_signal("boat_ride_state_changed"):
+		mw.connect("boat_ride_state_changed", _on_boat_ride_state_changed)
+	if mw.has_method("set_night_factor"):
+		mw.call("set_night_factor", _get_night_factor())
+
+
+func _on_memory_card_requested(title: String, body: String) -> void:
+	if _memory_panel == null:
+		return
+	_memory_title_lbl.text = "✨ " + title
+	_memory_body_lbl.text = body
+	_memory_panel.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _on_boat_ride_state_changed(riding: bool, mode_name: String) -> void:
+	if _boat_toggle_btn == null:
+		return
+	_boat_toggle_btn.visible = riding
+	_boat_toggle_btn.text = "%s  (Değiştir)" % mode_name
+
 
 # --- UI Oluşturma ---
 
@@ -1627,6 +1690,10 @@ func _build_ui() -> void:
 		if _player != null and _player.has_method("apply_touch_camera_delta"):
 			_player.call("apply_touch_camera_delta", rel)
 	)
+	_touch_controls.connect("pinch_zoomed", func(dz: float) -> void:
+		if _player != null and _player.has_method("apply_touch_pinch_zoom"):
+			_player.call("apply_touch_pinch_zoom", dz)
+	)
 	_touch_controls.connect("action_pressed", func(action_key: String) -> void:
 		match action_key:
 			"CHAT":
@@ -1759,6 +1826,58 @@ func _build_ui() -> void:
 	_mp_status_label.add_theme_font_size_override("font_size", 11)
 	_mp_status_label.add_theme_color_override("font_color", Color(0.76, 0.84, 0.92))
 	mp_vb.add_child(_mp_status_label)
+
+	# Tek tıkla Ördek Bot / Porsuk Gondolu değiştirme butonu (yalnızca bottayken görünür)
+	_boat_toggle_btn = Button.new()
+	_boat_toggle_btn.name = "BoatToggleButton"
+	_boat_toggle_btn.text = "🦆 Sazova Ördek Botu  (Değiştir)"
+	_boat_toggle_btn.visible = false
+	_boat_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_boat_toggle_btn.add_theme_font_size_override("font_size", 13)
+	_boat_toggle_btn.pressed.connect(func() -> void:
+		if _living_city != null and _living_city.has_method("get_magic_world"):
+			var mw: Node = _living_city.call("get_magic_world")
+			if mw != null and mw.has_method("toggle_boat_type"):
+				mw.call("toggle_boat_type")
+	)
+	add_child(_boat_toggle_btn)
+
+	# Gizli Anı Noktası Romantik Konuşma Kartı (Tinkerbell / Elf / Anı)
+	_memory_panel = PanelContainer.new()
+	_memory_panel.name = "MemoryCardPanel"
+	_memory_panel.visible = false
+	_memory_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.06, 0.14, 0.94), Color(1.0, 0.72, 0.84, 0.85), 14))
+	_memory_panel.anchor_left = 0.5
+	_memory_panel.anchor_right = 0.5
+	_memory_panel.anchor_top = 0.5
+	_memory_panel.anchor_bottom = 0.5
+	add_child(_memory_panel)
+
+	var mem_vb := VBoxContainer.new()
+	mem_vb.add_theme_constant_override("separation", 10)
+	_memory_panel.add_child(mem_vb)
+
+	_memory_title_lbl = Label.new()
+	_memory_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_memory_title_lbl.add_theme_font_size_override("font_size", 16)
+	_memory_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.58))
+	mem_vb.add_child(_memory_title_lbl)
+
+	_memory_body_lbl = Label.new()
+	_memory_body_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_memory_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_memory_body_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_memory_body_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_memory_body_lbl.add_theme_font_size_override("font_size", 14)
+	_memory_body_lbl.add_theme_color_override("font_color", Color(0.98, 0.95, 1.0))
+	mem_vb.add_child(_memory_body_lbl)
+
+	var mem_close := Button.new()
+	mem_close.text = "❤ Kapat"
+	mem_close.focus_mode = Control.FOCUS_NONE
+	mem_close.add_theme_font_size_override("font_size", 13)
+	mem_close.pressed.connect(func() -> void: _memory_panel.visible = false)
+	mem_vb.add_child(mem_close)
 
 
 # ==============================================================================

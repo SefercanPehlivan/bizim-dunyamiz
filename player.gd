@@ -14,9 +14,9 @@ const AvatarRigScript := preload("res://avatar_rig.gd")
 const AssetRegistry := preload("res://asset_registry.gd")
 
 const CAMERA_PRESETS: Array[Dictionary] = [
-	{"name": "Omuz Üstü", "pitch": -16.0, "zoom": 4.5},
-	{"name": "Sanalika İzometrik", "pitch": -38.0, "zoom": 16.0},
-	{"name": "Kuşbakışı", "pitch": -72.0, "zoom": 42.0},
+	{"name": "Omuz Üstü", "pitch": -14.0, "zoom": 3.4},
+	{"name": "Sanalika İzometrik", "pitch": -34.0, "zoom": 8.5},
+	{"name": "Geniş Bakış", "pitch": -52.0, "zoom": 12.0},
 ]
 
 @export var walk_speed: float = 6.5
@@ -24,11 +24,11 @@ const CAMERA_PRESETS: Array[Dictionary] = [
 @export var jump_velocity: float = 5.5
 @export var mouse_sensitivity: float = 0.0045
 @export var min_pitch_deg: float = -75.0
-@export var max_pitch_deg: float = -10.0
-@export var default_pitch_deg: float = -38.0
-@export var min_zoom: float = 4.0
-@export var max_zoom: float = 45.0
-@export var zoom_step: float = 2.5
+@export var max_pitch_deg: float = 70.0
+@export var default_pitch_deg: float = -34.0
+@export var min_zoom: float = 2.2
+@export var max_zoom: float = 12.0
+@export var zoom_step: float = 1.2
 @export var zoom_smooth: float = 11.0
 @export var pitch_smooth: float = 11.0
 @export var bench_interact_distance: float = 2.6
@@ -66,6 +66,7 @@ var _cockpit_look_pitch: float = 0.0
 var _default_pivot_pos: Vector3 = Vector3(0.0, 2.0, 0.0)
 
 var _is_sitting: bool = false
+var _is_riding_boat: bool = false
 var _is_carrying_partner: bool = false
 var _is_holding_hands: bool = false
 var _hold_hands_heart_accum: float = 0.0
@@ -75,6 +76,10 @@ var _current_cafe: Node3D = null
 var _nearby_bench: Node3D = null
 var _nearby_cafe: Node3D = null
 var _nearby_salep: Node3D = null
+var _nearby_pier: Node3D = null
+var _nearby_interior_door: Node3D = null
+var _nearby_interior_exit: Node3D = null
+var _nearby_memory: Node3D = null
 var _nearby_npc: Node3D = null
 var _nearby_pet: Node3D = null
 var _last_prompt: String = ""
@@ -262,7 +267,19 @@ func _physics_process(delta: float) -> void:
 	_update_nearby_interactions()
 
 	if _blob_shadow != null:
-		_blob_shadow.visible = not is_driving
+		_blob_shadow.visible = (not is_driving) and (not _is_riding_boat)
+
+	if _is_riding_boat:
+		var mw := _get_magic_world()
+		if mw != null and mw.has_method("get_boat_seat_transform"):
+			var seat_xf: Transform3D = mw.call("get_boat_seat_transform", false)
+			global_position = seat_xf.origin
+			if _avatar_rig != null:
+				_avatar_rig.rotation.y = seat_xf.basis.get_euler().y
+				_avatar_rig.call("update_animation", "sit", 0.0, delta)
+		velocity = Vector3.ZERO
+		_apply_camera_transform()
+		return
 
 	if is_driving and _car != null and is_instance_valid(_car):
 		if _car.has_method("set_input_blocked"):
@@ -393,7 +410,21 @@ func _apply_water_boundary(delta: float) -> void:
 func _apply_camera_transform() -> void:
 	_camera_pivot.position = _default_pivot_pos
 	_camera_pivot.rotation = Vector3(_pitch, _yaw, 0.0)
-	_camera.position = Vector3(0.0, 0.0, _current_zoom)
+	var safe_z := _current_zoom
+	if _pitch > 0.05:
+		var max_z_above_ground := (_default_pivot_pos.y - 0.55) / maxf(sin(_pitch), 0.01)
+		safe_z = minf(safe_z, maxf(1.85, max_z_above_ground))
+	_camera.position = Vector3(0.0, 0.0, safe_z)
+
+
+func apply_touch_pinch_zoom(delta_zoom: float) -> void:
+	_target_zoom = clampf(_target_zoom + delta_zoom, min_zoom, max_zoom)
+
+
+func _get_magic_world() -> Node:
+	if _living_city != null and _living_city.has_method("get_magic_world"):
+		return _living_city.call("get_magic_world")
+	return null
 
 
 func _apply_cockpit_camera() -> void:
@@ -681,6 +712,8 @@ func _update_nearby_interactions() -> void:
 	var prompt := ""
 	if is_driving:
 		prompt = ""
+	elif _is_riding_boat:
+		prompt = "[E] İskelede İn  |  W/S: Süzül"
 	elif _is_sitting:
 		prompt = "[E] Kalk"
 	elif _is_carrying_partner:
@@ -689,6 +722,10 @@ func _update_nearby_interactions() -> void:
 		_nearby_bench = _find_nearest_in_group("interactive_bench", bench_interact_distance)
 		_nearby_cafe = _find_nearest_in_group("interactive_cafe", 2.8)
 		_nearby_salep = _find_nearest_in_group("interactive_salep", 3.0)
+		_nearby_pier = _find_nearest_in_group("interactive_pier", 3.8)
+		_nearby_interior_door = _find_nearest_in_group("interactive_interior_door", 3.2)
+		_nearby_interior_exit = _find_nearest_in_group("interactive_interior_exit", 3.2)
+		_nearby_memory = _find_nearest_in_group("interactive_memory", 3.0)
 		_nearby_pet = _find_nearest_in_group("interactive_pet", 2.4)
 		_nearby_npc = _find_nearest_in_group("interactive_npc", 2.6)
 
@@ -707,7 +744,15 @@ func _update_nearby_interactions() -> void:
 		if car_dist_sq <= car_interact_distance * car_interact_distance:
 			parts.append("[F] Arabaya Bin")
 
-		if _nearby_salep != null:
+		if _nearby_interior_exit != null:
+			parts.append("[E] Eskişehir'e Dön")
+		elif _nearby_interior_door != null:
+			parts.append("[E] Sıcak Kafe / Odaya Gir")
+		elif _nearby_pier != null:
+			parts.append("[E] Gondol / Ördek Botuna Bin")
+		elif _nearby_memory != null:
+			parts.append("[E] Anı Noktasına Bak")
+		elif _nearby_salep != null:
 			parts.append("[E] Sıcak Salep & Kestane Al")
 		elif _nearby_cafe != null:
 			parts.append("[E] Kafede Otur")
@@ -734,10 +779,47 @@ func _update_nearby_interactions() -> void:
 
 
 func _handle_context_e_interaction() -> void:
+	if _is_riding_boat:
+		_exit_boat()
+		return
 	if _is_sitting:
 		_stand_up()
 		return
 	if _is_carrying_partner:
+		return
+
+	var mw := _get_magic_world()
+	if _nearby_interior_exit != null and mw != null and mw.has_method("exit_interior"):
+		var ret_pos: Vector3 = mw.call("exit_interior")
+		global_position = ret_pos
+		velocity = Vector3.ZERO
+		if _partner != null and is_instance_valid(_partner):
+			_partner.global_position = ret_pos + Vector3(1.2, 0.0, 0.0)
+		_update_nearby_interactions()
+		return
+
+	if _nearby_interior_door != null and mw != null and mw.has_method("enter_interior"):
+		if _is_holding_hands:
+			_toggle_hold_hands()
+		var in_pos: Vector3 = mw.call("enter_interior")
+		global_position = in_pos
+		velocity = Vector3.ZERO
+		if _partner != null and is_instance_valid(_partner):
+			_partner.global_position = in_pos + Vector3(1.0, 0.0, -0.4)
+		_target_pitch = deg_to_rad(-16.0)
+		_target_zoom = 3.8
+		_update_nearby_interactions()
+		return
+
+	if _nearby_pier != null and mw != null and mw.has_method("start_boat_ride"):
+		_enter_boat(mw)
+		return
+
+	if _nearby_memory != null and mw != null and mw.has_method("trigger_memory_spot"):
+		mw.call("trigger_memory_spot", _nearby_memory, global_position)
+		_spawn_heart_particles(global_position + Vector3(0.0, 1.8, 0.0), 6, true)
+		if _city_audio != null and _city_audio.has_method("play_interaction_chime"):
+			_city_audio.call("play_interaction_chime")
 		return
 
 	if _nearby_salep != null and is_instance_valid(_nearby_salep):
@@ -770,6 +852,36 @@ func _handle_context_e_interaction() -> void:
 	_toggle_bench_interaction()
 
 
+func _enter_boat(mw: Node) -> void:
+	if _is_holding_hands:
+		_toggle_hold_hands()
+	_is_riding_boat = true
+	velocity = Vector3.ZERO
+	_body_collision.disabled = true
+	mw.call("start_boat_ride")
+	if _partner != null and is_instance_valid(_partner) and _partner.has_method("enter_boat"):
+		_partner.call("enter_boat", mw)
+	_target_pitch = deg_to_rad(-18.0)
+	_target_zoom = 6.2
+	_update_nearby_interactions()
+
+
+func _exit_boat() -> void:
+	if not _is_riding_boat:
+		return
+	_is_riding_boat = false
+	_body_collision.disabled = false
+	var mw := _get_magic_world()
+	var exit_pos := global_position + Vector3(0.0, 0.5, 0.0)
+	if mw != null and mw.has_method("stop_boat_ride"):
+		exit_pos = mw.call("stop_boat_ride")
+	global_position = exit_pos
+	velocity = Vector3.ZERO
+	if _partner != null and is_instance_valid(_partner) and _partner.has_method("exit_boat"):
+		_partner.call("exit_boat", exit_pos + Vector3(1.1, 0.0, 0.0))
+	_update_nearby_interactions()
+
+
 func _sit_at_cafe(cafe: Node3D) -> void:
 	_is_sitting = true
 	_current_cafe = cafe
@@ -785,6 +897,9 @@ func _sit_at_cafe(cafe: Node3D) -> void:
 		var seat_b: Vector3 = cafe.get_meta("seat_b", cafe.global_position + Vector3(1.5, 0.0, 0.0))
 		var yaw_b: float = float(cafe.get_meta("yaw_b", PI))
 		_partner.call("sit_at_cafe", seat_b, yaw_b)
+	# Romantik kahve sohbeti kamera açısı
+	_target_pitch = deg_to_rad(-16.0)
+	_target_zoom = 3.6
 	_update_nearby_interactions()
 
 

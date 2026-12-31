@@ -18,6 +18,7 @@ enum PartnerMode {
 	ROMANCE = 5,
 	CARRIED = 6,
 	HOLD_HANDS = 7,
+	IN_BOAT = 8,
 }
 
 @export var walk_speed: float = 6.2
@@ -39,6 +40,7 @@ var _speech_bubble: Label3D
 var _speech_timer: float = 0.0
 
 var _car_ref: Node3D = null
+var _boat_magic_ref: Node = null
 var _carry_holder: Node3D = null
 var _romance_timer: float = 0.0
 var _romance_anim: String = "hug"
@@ -231,8 +233,25 @@ func exit_car(car: Node3D) -> void:
 	velocity = Vector3.ZERO
 
 
+func enter_boat(magic_world: Node) -> void:
+	_boat_magic_ref = magic_world
+	_mode = PartnerMode.IN_BOAT
+	velocity = Vector3.ZERO
+	_body_collision.disabled = true
+	show_speech_bubble("Masal Şatosu manzarası harika! ✨", 4.0)
+
+
+func exit_boat(exit_pos: Vector3) -> void:
+	_boat_magic_ref = null
+	_mode = PartnerMode.FOLLOW
+	_body_collision.disabled = false
+	global_position = exit_pos
+	rotation = Vector3.ZERO
+	velocity = Vector3.ZERO
+
+
 func teleport_near(target_pos: Vector3) -> void:
-	if _mode == PartnerMode.IN_CAR:
+	if _mode == PartnerMode.IN_CAR or _mode == PartnerMode.IN_BOAT:
 		return
 	if _mode == PartnerMode.SITTING:
 		_mode = PartnerMode.FOLLOW
@@ -448,7 +467,7 @@ func _physics_process(delta: float) -> void:
 			_speech_bubble.text = ""
 
 	if _blob_shadow != null:
-		_blob_shadow.visible = (_mode != PartnerMode.IN_CAR and _mode != PartnerMode.CARRIED)
+		_blob_shadow.visible = (_mode != PartnerMode.IN_CAR and _mode != PartnerMode.CARRIED and _mode != PartnerMode.IN_BOAT)
 
 	# Multiplayer aktifken gerçek ikinci oyuncunun konum, yön ve animasyonunu yumuşak takip et
 	if _network_controlled:
@@ -482,6 +501,13 @@ func _physics_process(delta: float) -> void:
 			global_basis = carry_basis
 			global_position = pelvis_target - carry_basis * Vector3(0.0, 0.84, 0.0)
 		_avatar_rig.call("update_animation", "carried", 0.0, delta)
+		return
+
+	if _mode == PartnerMode.IN_BOAT:
+		if _boat_magic_ref != null and is_instance_valid(_boat_magic_ref) and _boat_magic_ref.has_method("get_boat_seat_transform"):
+			var b_xf: Transform3D = _boat_magic_ref.call("get_boat_seat_transform", true)
+			global_transform = b_xf
+		_avatar_rig.call("update_animation", "sit", 0.0, delta)
 		return
 
 	if _mode == PartnerMode.IN_CAR:
