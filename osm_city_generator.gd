@@ -8,6 +8,8 @@ extends Node3D
 
 signal city_data_ready(map_data: Dictionary)
 
+const AssetRegistry := preload("res://asset_registry.gd")
+
 const OVERPASS_URLS: PackedStringArray = [
 	"https://overpass-api.de/api/interpreter",
 	"https://overpass.kumi.systems/api/interpreter",
@@ -60,9 +62,14 @@ var _water_tex: ImageTexture
 var _ground_tex: ImageTexture
 
 var _wall_mats: Array[StandardMaterial3D] = []
+var _road_mats: Array[StandardMaterial3D] = []
 var _water_shader_mat: ShaderMaterial = null
 var _lamp_glow_mat: StandardMaterial3D
 var _moving_glow_mats: Array[StandardMaterial3D] = []
+var _building_model_pool: Array[Dictionary] = []
+var _street_prop_pool: Array[Dictionary] = []
+var _nature_prop_pool: Array[Dictionary] = []
+var _interior_prop_pool: Array[Dictionary] = []
 var _trees_multimesh: MultiMeshInstance3D
 var _shared_bench_mesh: ArrayMesh = null
 var _shared_estram_mesh: ArrayMesh = null
@@ -169,13 +176,19 @@ func set_golden_hour_mode(enabled: bool) -> void:
 
 
 func set_time_lighting(level: float) -> void:
-	# level: 0.0 = Gündüz, 1.0 = Gün Batımı, 1.6 = Gece
+	# level: 0.0 = Gündüz, 1.0 = Gün Batımı, 1.6 = Gece (19:30-06:00)
 	_golden_hour_enabled = level >= 0.5
 	var lit := level >= 0.5
 	for wm in _wall_mats:
 		if wm != null:
 			wm.emission_enabled = lit
 			wm.emission_energy_multiplier = 2.0 if level > 1.2 else (1.35 if lit else 0.0)
+	# Gece yollarında ağır SSR olmadan hafif ıslak parıltı (roughness/specular)
+	var night_wet := clampf((level - 0.9) / 0.7, 0.0, 1.0)
+	for rmat in _road_mats:
+		if rmat != null:
+			rmat.roughness = lerpf(0.98, 0.36, night_wet)
+			rmat.metallic_specular = lerpf(0.05, 0.52, night_wet)
 	if _water_shader_mat != null:
 		_water_shader_mat.set_shader_parameter("time_level", level)
 	if _lamp_glow_mat != null:
@@ -412,6 +425,7 @@ func _clear_previous_meshes() -> void:
 	_cafe_glow_mat = null
 	_landmark_post_mat = null
 	_wall_mats.clear()
+	_road_mats.clear()
 	_water_shader_mat = null
 	_lamp_glow_mat = null
 	_moving_glow_mats.clear()
@@ -430,6 +444,12 @@ func _clear_previous_meshes() -> void:
 func _build_city_from_data(data: Dictionary) -> void:
 	_clear_previous_meshes()
 	_ensure_procedural_textures()
+
+	# Sınırsız .glb/.gltf/.obj havuzlarını tara (Aşama 1 + Aşama 2/4 hazırlığı)
+	_building_model_pool = AssetRegistry.scan_models("res://assets/buildings", AssetRegistry.BUILDING_SLOTS)
+	_street_prop_pool = AssetRegistry.scan_models("res://assets/props/street", AssetRegistry.STREET_PROP_SLOTS)
+	_nature_prop_pool = AssetRegistry.scan_models("res://assets/props/nature", AssetRegistry.NATURE_PROP_SLOTS)
+	_interior_prop_pool = AssetRegistry.scan_models("res://assets/props/interior")
 
 	var elements: Array = data.get("elements", [])
 	if elements.is_empty():
@@ -704,15 +724,18 @@ func _build_city_from_data(data: Dictionary) -> void:
 	if main_road_count > 0:
 		var main_road_mat := _make_standard_material(_main_road_tex, 0.98, 0.0, true, 0.05)
 		main_road_mat.albedo_color = Color(0.84, 0.84, 0.84)
+		_road_mats.append(main_road_mat)
 		_commit_layer("AnaYollar", main_roads_st, main_road_mat, false)
 
 	if minor_road_count > 0:
 		var minor_road_mat := _make_standard_material(_minor_road_tex, 0.98, 0.0, true, 0.05)
 		minor_road_mat.albedo_color = Color(0.86, 0.86, 0.86)
+		_road_mats.append(minor_road_mat)
 		_commit_layer("AraYollar", minor_roads_st, minor_road_mat, false)
 
 	if footway_count > 0:
 		var footway_mat := _make_standard_material(_sidewalk_tex, 0.96, 0.0, true, 0.05)
+		_road_mats.append(footway_mat)
 		_commit_layer("YayaYollari", footways_st, footway_mat, false)
 
 	if tram_count > 0:
@@ -1628,7 +1651,13 @@ func _spawn_waterfront_railings(building_polys: Array[PackedVector2Array], build
 
 # --- Sıcak Işıklı Sokak Lambaları (MultiMeshInstance3D, hafif emissive) ---
 
-func _create_street_lamp_mesh() -> ArrayMesh:
+func _create_street_lamp_mesh() -> Mesh:
+	for lamp_slot in ["street_lamp_classic", "street_lamp_modern"]:
+		var lp := AssetRegistry.find_model_slot("res://assets/props/street", lamp_slot)
+		if not lp.is_empty():
+			var ext_m := AssetRegistry.extract_shared_mesh(lp, 4.6)
+			if ext_m != null:
+				return ext_m
 	var mesh := ArrayMesh.new()
 
 	# Yüzey 0: Eskişehir koyu zümrüt yeşili / turkuaz ferforje direk ve çift kol
@@ -1803,7 +1832,13 @@ func _spawn_street_lamps(
 
 # --- Stilize Performans Dostu MultiMesh Ağaçlar ---
 
-func _create_stylized_tree_mesh() -> ArrayMesh:
+func _create_stylized_tree_mesh() -> Mesh:
+	for tree_slot in ["tree_oak", "tree_pine", "tree_willow"]:
+		var tp := AssetRegistry.find_model_slot("res://assets/props/nature", tree_slot)
+		if not tp.is_empty():
+			var ext_m := AssetRegistry.extract_shared_mesh(tp, 4.5)
+			if ext_m != null:
+				return ext_m
 	var mesh := ArrayMesh.new()
 
 	var trunk_st := SurfaceTool.new()
@@ -2106,9 +2141,14 @@ func _spawn_interactive_benches(
 	return placed
 
 
-func _get_or_create_bench_mesh() -> ArrayMesh:
+func _get_or_create_bench_mesh() -> Mesh:
 	if _shared_bench_mesh != null:
 		return _shared_bench_mesh
+	var bench_path := AssetRegistry.find_model_slot("res://assets/props/street", "bench_wood")
+	if not bench_path.is_empty():
+		var ext_m := AssetRegistry.extract_shared_mesh(bench_path, 0.95)
+		if ext_m != null:
+			return ext_m
 	var wood_mat := StandardMaterial3D.new()
 	wood_mat.albedo_color = Color(0.56, 0.34, 0.18)
 	wood_mat.roughness = 0.85
@@ -2911,45 +2951,10 @@ func _spawn_estram_trams(map_trams: Array[PackedVector2Array]) -> int:
 
 
 func _try_instantiate_estram_glb() -> Node3D:
-	var glb_path := "res://assets/vehicles/estram.glb"
-	var loaded: Node3D = null
-	if ResourceLoader.exists(glb_path):
-		var res := ResourceLoader.load(glb_path)
-		if res is PackedScene:
-			var inst := (res as PackedScene).instantiate()
-			if inst is Node3D:
-				loaded = inst as Node3D
-	if loaded == null and FileAccess.file_exists(glb_path):
-		var doc := GLTFDocument.new()
-		var state := GLTFState.new()
-		if doc.append_from_file(ProjectSettings.globalize_path(glb_path), state) == OK:
-			var gen := doc.generate_scene(state)
-			if gen is Node3D:
-				loaded = gen as Node3D
-	if loaded == null:
+	var estram_path := AssetRegistry.find_model_slot("res://assets/vehicles", "estram")
+	if estram_path.is_empty():
 		return null
-
-	var wrapper := Node3D.new()
-	wrapper.add_child(loaded)
-	var aabb := AABB()
-	var has_any := false
-	var stack: Array[Node] = [loaded]
-	while not stack.is_empty():
-		var cur: Node = stack.pop_back()
-		if cur is MeshInstance3D and (cur as MeshInstance3D).mesh != null:
-			var b := (cur as MeshInstance3D).mesh.get_aabb()
-			aabb = b if not has_any else aabb.merge(b)
-			has_any = true
-		for ch in cur.get_children():
-			stack.append(ch)
-	if has_any and aabb.size.length() > 0.1:
-		var raw_len := maxf(aabb.size.x, aabb.size.z)
-		var sf := 17.0 / maxf(raw_len, 0.1)
-		loaded.scale = Vector3(sf, sf, sf)
-		if aabb.size.x > aabb.size.z * 1.15:
-			loaded.rotation.y = PI * 0.5
-		loaded.position.y = -aabb.position.y * sf
-	return wrapper
+	return AssetRegistry.instantiate_normalized(estram_path, 17.0, true, false, true)
 
 
 func _get_or_create_shared_estram_mesh() -> ArrayMesh:
@@ -3121,6 +3126,13 @@ func _create_esbot_node() -> Node3D:
 	var root := Node3D.new()
 	root.name = "Esbot_NasrettinHoca"
 
+	var custom_boat := AssetRegistry.find_model_slot("res://assets/vehicles", "sazova_duck_boat")
+	if not custom_boat.is_empty():
+		var inst := AssetRegistry.instantiate_normalized(custom_boat, 6.2, true, false, true)
+		if inst != null:
+			root.add_child(inst)
+			return root
+
 	var hull_mat := StandardMaterial3D.new()
 	hull_mat.albedo_color = Color(0.95, 0.96, 0.98)
 	hull_mat.roughness = 0.35
@@ -3206,11 +3218,15 @@ func _create_gondola_node() -> Node3D:
 	var root := Node3D.new()
 	root.name = "PorsukGondol"
 
-	# res://assets/props/gondol.glb varsa otomatik yükle
-	var custom_gondol := _try_load_prop_glb("res://assets/props/gondol.glb", 4.8)
-	if custom_gondol != null:
-		root.add_child(custom_gondol)
-		return root
+	# assets/vehicles/porsuk_gondol veya assets/props/gondol.glb varsa otomatik yükle
+	var gondol_path := AssetRegistry.find_model_slot("res://assets/vehicles", "porsuk_gondol")
+	if gondol_path.is_empty():
+		gondol_path = AssetRegistry.find_model_slot("res://assets/props", "gondol")
+	if not gondol_path.is_empty():
+		var custom_gondol := AssetRegistry.instantiate_normalized(gondol_path, 4.8, true, false, true)
+		if custom_gondol != null:
+			root.add_child(custom_gondol)
+			return root
 
 	var dark_wood := StandardMaterial3D.new()
 	dark_wood.albedo_color = Color(0.14, 0.10, 0.09)
@@ -3328,8 +3344,29 @@ func _spawn_landmarks_and_cafes(
 			"color": col,
 		})
 
-	# Espark AVM modern cam/metal cephe, giriş saçağı, geniş ön meydan ve ışıklı ESPARK tabelası
+	# Espark AVM modern cam/metal cephe (assets/landmarks/espark.* varsa otomatik yerini alır)
 	_build_espark_hero(root, espark_pos, maxf(espark_y - 3.2, 13.5))
+
+	# Diğer ikonik Eskişehir yapı yuvaları (assets/landmarks/: haller, kanatli, masal_satosu, adalar_bridge, odunpazari_house, tram_stop, clock_tower)
+	var extra_landmarks := [
+		{"slot": "kanatli", "pos": kanatli_pos, "size": 16.0},
+		{"slot": "haller", "pos": _latlon_to_xz(39.7812, 30.5082), "size": 14.0},
+		{"slot": "masal_satosu", "pos": _latlon_to_xz(39.7760, 30.5072), "size": 18.0},
+		{"slot": "adalar_bridge", "pos": adalar_pos + Vector2(0.0, 9.0), "size": 14.0},
+		{"slot": "odunpazari_house", "pos": _latlon_to_xz(39.7764, 30.5130), "size": 9.5},
+		{"slot": "tram_stop", "pos": doktorlar_pos + Vector2(-8.0, 2.0), "size": 4.2},
+		{"slot": "clock_tower", "pos": doktorlar_pos + Vector2(6.0, -4.0), "size": 11.0},
+	]
+	for el in extra_landmarks:
+		var slot_name := str(el["slot"])
+		var mpath := AssetRegistry.find_model_slot("res://assets/landmarks", slot_name)
+		if not mpath.is_empty():
+			var inst := AssetRegistry.instantiate_normalized(mpath, float(el["size"]), false, false, true)
+			if inst != null:
+				var ep: Vector2 = el["pos"]
+				inst.name = "LandmarkGLB_" + slot_name
+				inst.position = Vector3(ep.x, 0.0, ep.y)
+				root.add_child(inst)
 
 	# Adalar ve Doktorlar hattına sıcak ışıklı kafe / çiğbörekçi tenteleri
 	var cafe_spots := [
@@ -3485,6 +3522,14 @@ func _build_espark_hero(parent: Node3D, center_xz: Vector2, height_m: float) -> 
 	espark.name = "EsparkAVM_Hero"
 	espark.position = Vector3(center_xz.x, 0.0, center_xz.y)
 	parent.add_child(espark)
+
+	# assets/landmarks/espark.glb/.gltf/.obj varsa kutu yapının yerini otomatik al
+	var custom_espark := AssetRegistry.find_model_slot("res://assets/landmarks", "espark")
+	if not custom_espark.is_empty():
+		var espark_glb := AssetRegistry.instantiate_normalized(custom_espark, maxf(height_m, 15.0), false, false, true)
+		if espark_glb != null:
+			espark.add_child(espark_glb)
+			return
 
 	var anthracite_mat := StandardMaterial3D.new()
 	anthracite_mat.albedo_color = Color(0.16, 0.18, 0.21)

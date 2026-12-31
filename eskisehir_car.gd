@@ -1,5 +1,7 @@
 extends CharacterBody3D
 
+const AssetRegistry := preload("res://asset_registry.gd")
+
 ## Eskişehir "26 ESK 26" Plakalı Prosedürel Şehir Arabası / Taksi
 ## CharacterBody3D tabanlı kararlı sürüş fiziği:
 ## W/S: Gaz - Fren - Geri | A/D: Direksiyon | Space: El Freni (hafif drift)
@@ -13,6 +15,7 @@ extends CharacterBody3D
 @export var steer_rate: float = 2.45
 
 @onready var _city_gen: Node = get_node_or_null("../CityGenerator")
+@onready var _city_audio: Node = get_node_or_null("../CityAudio")
 
 var _driver_active: bool = false
 var _input_blocked: bool = false
@@ -71,15 +74,27 @@ func _ready() -> void:
 
 
 func set_driver_active(active: bool) -> void:
+	var was_active := _driver_active
 	_driver_active = active
+	if was_active != active and _city_audio != null and _city_audio.has_method("play_vehicle_sfx"):
+		_city_audio.call("play_vehicle_sfx", "door")
 	if not active:
 		_is_braking = false
 		_is_handbraking = false
 		if _radio_player != null and _radio_player.playing:
 			_radio_player.stop()
+		if _city_audio != null:
+			if _city_audio.has_method("set_radio_ducking"):
+				_city_audio.call("set_radio_ducking", false)
+			if _city_audio.has_method("set_engine_state"):
+				_city_audio.call("set_engine_state", false, 0.0)
 		_update_light_materials()
-	elif _radio_on and _radio_tracks.size() > 0:
-		_play_current_track()
+	else:
+		if _radio_tracks.size() > 0:
+			if _radio_on:
+				_play_current_track()
+		if _city_audio != null and _city_audio.has_method("set_engine_state"):
+			_city_audio.call("set_engine_state", true, get_speed_kmh())
 
 
 func set_input_blocked(blocked: bool) -> void:
@@ -175,49 +190,10 @@ func _setup_radio() -> void:
 
 
 func _scan_music_folder() -> void:
-	_radio_tracks.clear()
-	var seen: Dictionary = {}
-	var dir := DirAccess.open("res://assets/music")
-	if dir != null:
-		dir.list_dir_begin()
-		var fname := dir.get_next()
-		while not fname.is_empty():
-			if not dir.current_is_dir():
-				var real_name := fname
-				# WebGL / .pck exportta kaynaklar .import/.remap uzantılı görünebilir
-				if real_name.ends_with(".import"):
-					real_name = real_name.substr(0, real_name.length() - 7)
-				elif real_name.ends_with(".remap"):
-					real_name = real_name.substr(0, real_name.length() - 6)
-				var low := real_name.to_lower()
-				if (low.ends_with(".mp3") or low.ends_with(".ogg")) and not seen.has(real_name):
-					seen[real_name] = true
-					var display := real_name.get_basename().replace("_", " ")
-					_radio_tracks.append({
-						"name": display,
-						"path": "res://assets/music/" + real_name,
-					})
-			fname = dir.get_next()
-		dir.list_dir_end()
-
-	# WebGL .pck yedek kontrolü (DirAccess kısıtlıysa bilinen dosya adlarını ResourceLoader ile bul)
-	var fallback_names: PackedStringArray = PackedStringArray([
-		"song_1.mp3", "song_2.mp3", "song_3.mp3", "sarki_1.mp3", "sarki_2.mp3", "sarki_3.mp3",
-		"radyo.mp3", "music.mp3", "song_1.ogg", "sarki_1.ogg",
+	var known := PackedStringArray([
+		"song_1", "song_2", "song_3", "sarki_1", "sarki_2", "sarki_3", "radyo", "music",
 	])
-	for fallback_name in fallback_names:
-		if not seen.has(fallback_name):
-			var p: String = "res://assets/music/" + fallback_name
-			if ResourceLoader.exists(p):
-				seen[fallback_name] = true
-				_radio_tracks.append({
-					"name": fallback_name.get_basename().replace("_", " "),
-					"path": p,
-				})
-
-	_radio_tracks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return str(a["name"]).naturalnocasecmp_to(str(b["name"])) < 0
-	)
+	_radio_tracks = AssetRegistry.scan_audio("res://assets/music", known)
 
 
 func toggle_radio() -> void:
@@ -229,8 +205,11 @@ func toggle_radio() -> void:
 	_radio_on = not _radio_on
 	if _radio_on:
 		_play_current_track()
-	elif _radio_player != null:
-		_radio_player.stop()
+	else:
+		if _radio_player != null:
+			_radio_player.stop()
+		if _city_audio != null and _city_audio.has_method("set_radio_ducking"):
+			_city_audio.call("set_radio_ducking", false)
 
 
 func next_radio_track() -> void:
@@ -254,23 +233,12 @@ func _play_current_track() -> void:
 		return
 	var track: Dictionary = _radio_tracks[_radio_index % _radio_tracks.size()]
 	var path: String = str(track["path"])
-	var stream: AudioStream = null
-
-	if ResourceLoader.exists(path):
-		var loaded := ResourceLoader.load(path)
-		if loaded is AudioStream:
-			stream = loaded as AudioStream
-
-	if stream == null and FileAccess.file_exists(path):
-		var abs_path := ProjectSettings.globalize_path(path)
-		if path.to_lower().ends_with(".mp3"):
-			stream = AudioStreamMP3.load_from_file(abs_path)
-		elif path.to_lower().ends_with(".ogg"):
-			stream = AudioStreamOggVorbis.load_from_file(abs_path)
-
+	var stream := AssetRegistry.load_audio_stream(path, false)
 	if stream != null:
 		_radio_player.stream = stream
 		_radio_player.play()
+		if _city_audio != null and _city_audio.has_method("set_radio_ducking"):
+			_city_audio.call("set_radio_ducking", true)
 
 
 func get_radio_status_text() -> String:
@@ -293,39 +261,18 @@ func get_active_vehicle_id() -> String:
 func get_garage_entries() -> Array[Dictionary]:
 	_garage_entries.clear()
 
-	# 1) res://assets/vehicles/ içindeki tüm .glb dosyalarını tara (+ Web .pck fallback)
-	var seen: Dictionary = {}
-	var dir := DirAccess.open("res://assets/vehicles")
-	if dir != null:
-		var glb_files: Array[String] = []
-		dir.list_dir_begin()
-		var fname := dir.get_next()
-		while not fname.is_empty():
-			if not dir.current_is_dir():
-				var low := fname.to_lower()
-				if low.ends_with(".glb") and not low.ends_with(".import") and low != "estram.glb":
-					glb_files.append(fname)
-			fname = dir.get_next()
-		dir.list_dir_end()
-		glb_files.sort()
-		for gf in glb_files:
-			seen[gf] = true
-			var clean_name := gf.get_basename().replace("_", " ").capitalize()
-			_garage_entries.append({
-				"id": "glb:" + gf,
-				"label": "🚗 %s (.glb)" % clean_name,
-				"type": "glb",
-				"path": "res://assets/vehicles/" + gf,
-			})
-
-	for known_car in ["araba.glb", "car.glb", "taksi.glb", "spor.glb", "suv.glb"]:
-		if not seen.has(known_car) and ResourceLoader.exists("res://assets/vehicles/" + known_car):
-			_garage_entries.append({
-				"id": "glb:" + known_car,
-				"label": "🚗 %s (.glb)" % known_car.get_basename().capitalize(),
-				"type": "glb",
-				"path": "res://assets/vehicles/" + known_car,
-			})
+	# 1) AssetRegistry ile res://assets/vehicles/ içindeki tüm sürülebilir .glb/.gltf/.obj araçları tara (sınırsız)
+	var models := AssetRegistry.scan_models("res://assets/vehicles", AssetRegistry.VEHICLE_SLOTS)
+	for m in models:
+		var mid := str(m["id"])
+		if mid in AssetRegistry.NON_DRIVABLE_VEHICLES:
+			continue
+		_garage_entries.append({
+			"id": "glb:" + str(m["filename"]),
+			"label": "🚗 %s" % str(m["name"]),
+			"type": "glb",
+			"path": str(m["path"]),
+		})
 
 	# 2) 3 hazır prosedürel araç stili (her zaman seçilebilir)
 	_garage_entries.append({
@@ -380,25 +327,7 @@ func _clear_children(node: Node) -> void:
 
 
 func _load_glb_vehicle(glb_path: String) -> bool:
-	var loaded_node: Node3D = null
-
-	if ResourceLoader.exists(glb_path):
-		var res := ResourceLoader.load(glb_path)
-		if res is PackedScene:
-			var inst := (res as PackedScene).instantiate()
-			if inst is Node3D:
-				loaded_node = inst as Node3D
-
-	if loaded_node == null and FileAccess.file_exists(glb_path):
-		var doc := GLTFDocument.new()
-		var state := GLTFState.new()
-		var abs_path := ProjectSettings.globalize_path(glb_path)
-		var err := doc.append_from_file(abs_path, state)
-		if err == OK:
-			var gen := doc.generate_scene(state)
-			if gen is Node3D:
-				loaded_node = gen as Node3D
-
+	var loaded_node := AssetRegistry.load_model_node(glb_path)
 	if loaded_node == null:
 		push_warning("[Garaj] GLB araç yüklenemedi: " + glb_path)
 		return false
@@ -411,7 +340,7 @@ func _load_glb_vehicle(glb_path: String) -> bool:
 	pivot.add_child(loaded_node)
 
 	# Dönüşümler dahil gerçek AABB ölçümü
-	var bounds := _compute_transformed_aabb(loaded_node, Transform3D.IDENTITY)
+	var bounds := AssetRegistry.compute_transformed_aabb(loaded_node, Transform3D.IDENTITY)
 	if bounds.size.length() < 0.05:
 		return false
 
@@ -422,18 +351,46 @@ func _load_glb_vehicle(glb_path: String) -> bool:
 		rot_y = PI * 0.5
 		raw_length = bounds.size.x
 
-	var target_length := 4.55
+	var low_path := glb_path.to_lower()
+	var target_length := 4.20
+	if low_path.contains("scooter"):
+		target_length = 2.05
+	elif low_path.contains("bus"):
+		target_length = 8.40
 	var scale_f := target_length / maxf(raw_length, 0.05)
 
 	loaded_node.rotation.y = rot_y
 	loaded_node.scale = Vector3(scale_f, scale_f, scale_f)
 
 	# Ölçek ve dönüş sonrası yeni AABB ile tam zemine (y = 0) ve merkeze oturt
-	var final_bounds := _compute_transformed_aabb(loaded_node, loaded_node.transform)
+	var final_bounds := AssetRegistry.compute_transformed_aabb(loaded_node, loaded_node.transform)
 	var center_xz := final_bounds.get_center()
 	loaded_node.position = Vector3(-center_xz.x, -final_bounds.position.y, -center_xz.z)
 
-	var half_len := clampf(final_bounds.size.z * 0.5, 2.0, 2.55)
+	# Metalik cila ve gece yanan emissive far/stop ekle
+	AssetRegistry.apply_vehicle_metallic_sheen(loaded_node)
+	var half_len := clampf(final_bounds.size.z * 0.5, 1.0, 4.4)
+	var half_w := clampf(final_bounds.size.x * 0.36, 0.25, 1.1)
+	var light_y := clampf(final_bounds.size.y * 0.44, 0.45, 0.95)
+	for lx: float in [-half_w, half_w]:
+		var hl := MeshInstance3D.new()
+		var hbm := BoxMesh.new()
+		hbm.size = Vector3(0.28, 0.14, 0.08)
+		hl.mesh = hbm
+		hl.material_override = _headlight_mat
+		hl.position = Vector3(lx, light_y, -half_len - 0.01)
+		hl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pivot.add_child(hl)
+
+		var tl := MeshInstance3D.new()
+		var tbm := BoxMesh.new()
+		tbm.size = Vector3(0.32, 0.14, 0.08)
+		tl.mesh = tbm
+		tl.material_override = _taillight_mat
+		tl.position = Vector3(lx, light_y + 0.04, half_len + 0.01)
+		tl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pivot.add_child(tl)
+
 	_rebuild_plates(half_len + 0.04)
 
 	print("[Garaj] GLB araç yüklendi: %s (ölçek: %.3f | uzunluk: %.2fm)" % [glb_path, scale_f, final_bounds.size.z])
@@ -577,6 +534,11 @@ func _physics_process(delta: float) -> void:
 		w.rotation.x -= wheel_spin
 
 	_update_light_materials()
+	if _city_audio != null and _city_audio.has_method("set_engine_state"):
+		_city_audio.call("set_engine_state", _driver_active, get_speed_kmh())
+	if _driver_active and not _input_blocked and Input.is_physical_key_pressed(KEY_J):
+		if _city_audio != null and _city_audio.has_method("play_vehicle_sfx"):
+			_city_audio.call("play_vehicle_sfx", "horn")
 
 
 func _apply_water_boundary(delta: float) -> void:

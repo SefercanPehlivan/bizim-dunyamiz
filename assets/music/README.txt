@@ -1,2 +1,1 @@
-Arac radyosu icin .mp3 veya .ogg sarki dosyalarinizi bu klasore ekleyin.
-Arabadayken [R] radyoyu acar/kapatir, [N] siradaki sarkiya gecer.
+﻿Arac Radyosu (.mp3 / .ogg) - Sinirsiz sarki eklenebilir. [R] Ac/Kapa, [N] Sonraki sarki.

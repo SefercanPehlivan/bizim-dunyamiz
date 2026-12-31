@@ -1,5 +1,7 @@
 extends Node3D
 
+const AssetRegistry := preload("res://asset_registry.gd")
+
 ## Yaşayan & Nefes Alan Eskişehir Modülü (GT 420M / 4 GB RAM / WebGL dostu - Batched Mesh):
 ## - 18 selamlaşan Eskişehir yayası (paylaşılan materyal + birleştirilmiş gövde/baş mesh)
 ## - 6 Porsuk ördeği/kuğusu (2 paylaşılan çok-yüzeyli ArrayMesh)
@@ -33,6 +35,14 @@ var _ducks: Array[Dictionary] = []
 var _pets: Array[Dictionary] = []
 var _birds: Array[Dictionary] = []
 var _building_rects: Array[Rect2] = []
+var _sky_moon: Node3D = null
+var _sky_sun_glow: Node3D = null
+var _sky_clouds: Array[Dictionary] = []
+var _sky_airplane: Node3D = null
+var _airplane_timer: float = 18.0
+var _airplane_active: bool = false
+var _airplane_progress: float = 0.0
+var _clock_hour: float = 16.5
 var _musician_arm: Node3D = null
 var _musician_pos: Vector3 = Vector3.ZERO
 var _note_timer: float = 0.0
@@ -60,6 +70,21 @@ func set_time_lighting(level: float) -> void:
 			m.emission_energy_multiplier = mult
 
 
+func set_clock_hour(hour: float) -> void:
+	_clock_hour = fposmod(hour, 24.0)
+	var is_night := (_clock_hour >= 19.25 or _clock_hour < 6.25)
+	if _sky_moon != null and is_instance_valid(_sky_moon):
+		_sky_moon.visible = is_night
+		var night_t := fposmod(_clock_hour - 19.25, 24.0) / 11.0
+		var moon_ang := lerpf(-0.9, 0.9, clampf(night_t, 0.0, 1.0))
+		_sky_moon.position = Vector3(sin(moon_ang) * 260.0, 135.0 + cos(moon_ang) * 55.0, -240.0)
+	if _sky_sun_glow != null and is_instance_valid(_sky_sun_glow):
+		_sky_sun_glow.visible = not is_night
+		var day_t := clampf((_clock_hour - 6.0) / 13.0, 0.0, 1.0)
+		var sun_ang := lerpf(-1.2, 1.2, day_t)
+		_sky_sun_glow.position = Vector3(sin(sun_ang) * 280.0, 75.0 + sin(day_t * PI) * 145.0, -260.0)
+
+
 func _next_rand() -> int:
 	_rng_state = (_rng_state * 1103515245 + 12345) & 0x7fffffff
 	return _rng_state
@@ -73,6 +98,10 @@ func _on_city_data_ready(data: Dictionary) -> void:
 	_pets.clear()
 	_birds.clear()
 	_building_rects.clear()
+	_sky_clouds.clear()
+	_sky_moon = null
+	_sky_sun_glow = null
+	_sky_airplane = null
 	_glow_mats.clear()
 	_musician_arm = null
 
@@ -111,8 +140,10 @@ func _on_city_data_ready(data: Dictionary) -> void:
 	_spawn_kestaneci_stall(adalar_pos)
 	_spawn_street_musician(adalar_pos)
 	_spawn_christmas_tree(espark_pos + Vector2(0.0, 26.5))
+	_spawn_sky_objects()
 
 	set_time_lighting(_time_level)
+	set_clock_hour(_clock_hour)
 	print("[LivingCity] Yayalar: %d | Ördek: %d | Kedi/Köpek: %d | Kuş: %d" % [_npcs.size(), _ducks.size(), _pets.size(), _birds.size()])
 
 
@@ -183,23 +214,62 @@ func _instantiate_normalized_glb(packed: PackedScene, glb_path: String, target_h
 func _scan_npc_glb_paths() -> Array[String]:
 	var paths: Array[String] = []
 	var seen: Dictionary = {}
-	var dir := DirAccess.open("res://assets/npcs")
-	if dir != null:
-		dir.list_dir_begin()
-		var fname := dir.get_next()
-		while not fname.is_empty():
-			if not dir.current_is_dir():
-				var low := fname.to_lower()
-				if low.ends_with(".glb") and not low.ends_with(".import"):
-					seen[fname] = true
-					paths.append("res://assets/npcs/" + fname)
-			fname = dir.get_next()
-		dir.list_dir_end()
-	for known in ["npc_1.glb", "npc_2.glb", "npc_3.glb", "yaya_1.glb", "yaya_2.glb"]:
-		if not seen.has(known) and ResourceLoader.exists("res://assets/npcs/" + known):
-			paths.append("res://assets/npcs/" + known)
-	paths.sort()
+	# 1) Yeni merkezi assets/characters/ klasörü (npc_casual_1, npc_casual_2, npc_student + sınırsız ekstra npc_*)
+	for entry in AssetRegistry.scan_models("res://assets/characters", AssetRegistry.CHARACTER_SLOTS):
+		var eid := str(entry["id"])
+		if eid.begins_with("npc") or eid.begins_with("yaya") or eid.begins_with("human"):
+			var p := str(entry["path"])
+			if not seen.has(p):
+				seen[p] = true
+				paths.append(p)
+	# 2) Geriye uyumluluk: assets/npcs/ klasörü
+	for entry in AssetRegistry.scan_models("res://assets/npcs", PackedStringArray(["npc_1", "npc_2", "npc_3", "yaya_1", "yaya_2"])):
+		var p := str(entry["path"])
+		if not seen.has(p):
+			seen[p] = true
+			paths.append(p)
 	return paths
+
+
+func _spawn_sky_objects() -> void:
+	var sky_root := Node3D.new()
+	sky_root.name = "GokyuzuObjeleri"
+	add_child(sky_root)
+
+	var moon_path := AssetRegistry.find_model_slot("res://assets/sky", "moon")
+	if not moon_path.is_empty():
+		_sky_moon = AssetRegistry.instantiate_normalized(moon_path, 22.0, false, false, true)
+		if _sky_moon != null:
+			_sky_moon.name = "SkyMoon"
+			sky_root.add_child(_sky_moon)
+
+	var sun_path := AssetRegistry.find_model_slot("res://assets/sky", "sun_glow")
+	if not sun_path.is_empty():
+		_sky_sun_glow = AssetRegistry.instantiate_normalized(sun_path, 28.0, false, false, true)
+		if _sky_sun_glow != null:
+			_sky_sun_glow.name = "SkySunGlow"
+			sky_root.add_child(_sky_sun_glow)
+
+	var cloud_paths: Array[String] = []
+	for cslot in ["cloud_1", "cloud_2"]:
+		var cp := AssetRegistry.find_model_slot("res://assets/sky", cslot)
+		if not cp.is_empty():
+			cloud_paths.append(cp)
+	if not cloud_paths.is_empty():
+		for ci in range(6):
+			var c_inst := AssetRegistry.instantiate_normalized(cloud_paths[ci % cloud_paths.size()], 26.0 + float(ci % 3) * 8.0, true, false, true)
+			if c_inst != null:
+				c_inst.position = Vector3(-320.0 + float(ci) * 125.0, 92.0 + float(ci % 3) * 18.0, -260.0 + float((ci * 73) % 480))
+				sky_root.add_child(c_inst)
+				_sky_clouds.append({"node": c_inst, "speed": 1.6 + float(ci % 3) * 0.55})
+
+	var plane_path := AssetRegistry.find_model_slot("res://assets/sky", "airplane_distant")
+	if not plane_path.is_empty():
+		_sky_airplane = AssetRegistry.instantiate_normalized(plane_path, 12.0, true, true, true)
+		if _sky_airplane != null:
+			_sky_airplane.name = "SkyAirplane"
+			_sky_airplane.visible = false
+			sky_root.add_child(_sky_airplane)
 
 
 func _add_box(parent: Node3D, bsize: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
@@ -500,11 +570,19 @@ func _spawn_porsuk_ducks(porsuk_pts: PackedVector2Array) -> void:
 	_batch_box(duck_batches, beak_mat, Vector3(0.10, 0.06, 0.12), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.25, -0.30)))
 	var duck_mesh := _commit_batches_to_mesh(duck_batches)
 
+	var duck_glb_path := AssetRegistry.find_model_slot("res://assets/characters", "duck")
+
 	for i in range(6):
-		var duck := MeshInstance3D.new()
+		var duck: Node3D
+		if not duck_glb_path.is_empty():
+			var d_inst := AssetRegistry.instantiate_normalized(duck_glb_path, 0.42, false, true, true)
+			duck = d_inst if d_inst != null else MeshInstance3D.new()
+		else:
+			var d_mi := MeshInstance3D.new()
+			d_mi.mesh = swan_mesh if (i % 3 == 0) else duck_mesh
+			d_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			duck = d_mi
 		duck.name = "Ordek_%d" % (i + 1)
-		duck.mesh = swan_mesh if (i % 3 == 0) else duck_mesh
-		duck.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(duck)
 
 		var idx := clampi(int(float(i + 1) / 7.0 * float(porsuk_pts.size() - 1)), 1, porsuk_pts.size() - 2)
@@ -548,9 +626,13 @@ func _spawn_street_pets(adalar_pos: Vector2, espark_pos: Vector2, doktorlar_pos:
 		{"pos": _safe_dry(doktorlar_pos + Vector2(-14.0, -3.0)), "is_dog": true, "col_idx": 3, "name": "Paşa"},
 	]
 
-	# Otomatik .glb yuvası (res://assets/animals/cat.glb ve dog.glb)
-	var cat_glb_path := "res://assets/animals/cat.glb"
-	var dog_glb_path := "res://assets/animals/dog.glb"
+	# Otomatik .glb/.gltf/.obj yuvası (öncelik assets/characters/cat & dog, yedek assets/animals/)
+	var cat_glb_path := AssetRegistry.find_model_slot("res://assets/characters", "cat")
+	if cat_glb_path.is_empty():
+		cat_glb_path = AssetRegistry.find_model_slot("res://assets/animals", "cat")
+	var dog_glb_path := AssetRegistry.find_model_slot("res://assets/characters", "dog")
+	if dog_glb_path.is_empty():
+		dog_glb_path = AssetRegistry.find_model_slot("res://assets/animals", "dog")
 	var cat_glb_scene := _load_glb_packed_scene(cat_glb_path)
 	var dog_glb_scene := _load_glb_packed_scene(dog_glb_path)
 
@@ -764,32 +846,43 @@ func _spawn_sky_birds() -> void:
 	var wing_box := BoxMesh.new()
 	wing_box.size = Vector3(0.55, 0.04, 0.22)
 
+	var pigeon_path := AssetRegistry.find_model_slot("res://assets/characters", "pigeon")
 	for i in range(5):
 		var bird := Node3D.new()
 		root.add_child(bird)
-		var bmi := MeshInstance3D.new()
-		bmi.mesh = body_box
-		bmi.material_override = bird_mat
-		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		bird.add_child(bmi)
-
 		var wl := Node3D.new()
-		bird.add_child(wl)
-		var wl_mi := MeshInstance3D.new()
-		wl_mi.mesh = wing_box
-		wl_mi.material_override = bird_mat
-		wl_mi.position = Vector3(-0.30, 0.0, 0.0)
-		wl_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		wl.add_child(wl_mi)
-
 		var wr := Node3D.new()
-		bird.add_child(wr)
-		var wr_mi := MeshInstance3D.new()
-		wr_mi.mesh = wing_box
-		wr_mi.material_override = bird_mat
-		wr_mi.position = Vector3(0.30, 0.0, 0.0)
-		wr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		wr.add_child(wr_mi)
+		var used_pigeon := false
+		if not pigeon_path.is_empty():
+			var p_inst := AssetRegistry.instantiate_normalized(pigeon_path, 0.32, false, true, true)
+			if p_inst != null:
+				bird.add_child(p_inst)
+				used_pigeon = true
+		if not used_pigeon:
+			var bmi := MeshInstance3D.new()
+			bmi.mesh = body_box
+			bmi.material_override = bird_mat
+			bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			bird.add_child(bmi)
+
+			bird.add_child(wl)
+			var wl_mi := MeshInstance3D.new()
+			wl_mi.mesh = wing_box
+			wl_mi.material_override = bird_mat
+			wl_mi.position = Vector3(-0.30, 0.0, 0.0)
+			wl_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wl.add_child(wl_mi)
+
+			bird.add_child(wr)
+			var wr_mi := MeshInstance3D.new()
+			wr_mi.mesh = wing_box
+			wr_mi.material_override = bird_mat
+			wr_mi.position = Vector3(0.30, 0.0, 0.0)
+			wr_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wr.add_child(wr_mi)
+		else:
+			bird.add_child(wl)
+			bird.add_child(wr)
 
 		_birds.append({
 			"node": bird,
@@ -1125,6 +1218,8 @@ func _process(delta: float) -> void:
 			continue
 
 		var dp := Vector2(node.global_position.x - p_pos.x, node.global_position.z - p_pos.z).length_squared()
+		if dp < 5.5 * 5.5 and _city_audio != null and _city_audio.has_method("try_play_npc_chatter"):
+			_city_audio.call("try_play_npc_chatter")
 		var dc := Vector2(node.global_position.x - c_pos.x, node.global_position.z - c_pos.z).length_squared()
 		if dp < 2.2 * 2.2 or dc < 4.5 * 4.5:
 			if leg_l != null:
@@ -1213,6 +1308,8 @@ func _process(delta: float) -> void:
 				lbl.text = "Hav! 🐾" if is_dog else "Miyav~ 🐾"
 				lbl.visible = true
 				pet["react_timer"] = 2.4
+			if _city_audio != null and _city_audio.has_method("play_animal_sound"):
+				_city_audio.call("play_animal_sound", "dog_bark" if is_dog else "cat_meow")
 
 		if st == PetState.APPROACH_PLAYER:
 			pn.position.y = float(pet["base_y"])
@@ -1297,6 +1394,30 @@ func _process(delta: float) -> void:
 		var flap := sin(_time_acc * 8.5 + ang * 2.0) * 0.45
 		(b["wl"] as Node3D).rotation.z = flap
 		(b["wr"] as Node3D).rotation.z = -flap
+
+	# Gökyüzü bulutları ve uzak uçak animasyonu (assets/sky/ modelleri yüklüyse)
+	for cl in _sky_clouds:
+		var cn: Node3D = cl["node"]
+		if cn != null and is_instance_valid(cn):
+			cn.position.x += float(cl["speed"]) * delta
+			if cn.position.x > 420.0:
+				cn.position.x = -420.0
+
+	if _sky_airplane != null and is_instance_valid(_sky_airplane):
+		if _airplane_active:
+			_airplane_progress += delta * 0.032
+			_sky_airplane.position = Vector3(lerpf(-460.0, 460.0, _airplane_progress), 148.0, -180.0 + _airplane_progress * 110.0)
+			_sky_airplane.rotation.y = deg_to_rad(-78.0)
+			if _airplane_progress >= 1.0:
+				_airplane_active = false
+				_sky_airplane.visible = false
+				_airplane_timer = 35.0 + float(_next_rand() % 30)
+		else:
+			_airplane_timer -= delta
+			if _airplane_timer <= 0.0:
+				_airplane_active = true
+				_airplane_progress = 0.0
+				_sky_airplane.visible = true
 
 	if _musician_arm != null:
 		_musician_arm.rotation.x = sin(_time_acc * 9.0) * 0.35

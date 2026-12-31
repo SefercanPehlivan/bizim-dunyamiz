@@ -42,6 +42,10 @@ var _is_map_collapsed: bool = false
 var _show_controls_help: bool = false
 var _graphics_mode: int = GraphicsMode.FAST
 var _time_mode: int = TimeOfDay.DAY
+var _clock_hours: float = 16.5 # Başlangıç saati: 16:30
+var _auto_time_flow: bool = true
+var _clock_update_accum: float = 0.0
+const CLOCK_HOURS_PER_SEC: float = 1.0 / 90.0 # ~1.5 sn = 1 oyun dakikası
 var _weather_mode: int = WeatherMode.CLEAR
 var _photo_mode: bool = false
 var _map_data: Dictionary = {}
@@ -79,6 +83,9 @@ var _map_dynamic: _MapDynamicCanvas
 var _quality_button: Button
 var _audio_button: Button
 var _network_button: Button
+var _clock_button: Button
+var _time_popover: PanelContainer
+var _time_auto_btn: Button
 var _camera_label: Label
 var _env_status_label: Label
 var _touch_controls: Control = null
@@ -158,6 +165,14 @@ func _process(delta: float) -> void:
 	if _street_poll_accum >= 0.25:
 		_street_poll_accum = 0.0
 		_update_street_hud()
+
+	# 24 saatlik dinamik gün döngüsü akışı
+	if _auto_time_flow:
+		_clock_hours = fmod(_clock_hours + delta * CLOCK_HOURS_PER_SEC, 24.0)
+		_clock_update_accum += delta
+		if _clock_update_accum >= 0.12:
+			_clock_update_accum = 0.0
+			_apply_time_atmosphere()
 
 
 func _update_driving_hud() -> void:
@@ -310,6 +325,13 @@ func _on_mp_status_changed(status_text: String, is_conn: bool) -> void:
 
 func _on_remote_world_changed(new_time: int, new_weather: int) -> void:
 	_time_mode = clampi(new_time, 0, 2)
+	_auto_time_flow = false
+	if _time_mode == TimeOfDay.DAY:
+		_clock_hours = 10.5
+	elif _time_mode == TimeOfDay.SUNSET:
+		_clock_hours = 18.25
+	else:
+		_clock_hours = 20.5
 	_apply_weather_mode(clampi(new_weather, 0, 2), false)
 	_apply_graphics_profile(_graphics_mode)
 
@@ -372,10 +394,165 @@ func _cycle_graphics_profile() -> void:
 
 func _cycle_time_of_day() -> void:
 	_time_mode = (_time_mode + 1) % 3
+	if _time_mode == TimeOfDay.DAY:
+		_set_clock_preset(10.5, false)
+	elif _time_mode == TimeOfDay.SUNSET:
+		_set_clock_preset(18.25, false)
+	else:
+		_set_clock_preset(20.5, false)
+
+
+func _set_clock_preset(hours: float, auto_flow: bool) -> void:
+	_clock_hours = fposmod(hours, 24.0)
+	_auto_time_flow = auto_flow
+	if _clock_hours >= 19.25 or _clock_hours < 6.0:
+		_time_mode = TimeOfDay.NIGHT
+	elif (_clock_hours >= 17.0 and _clock_hours < 19.25) or (_clock_hours >= 6.0 and _clock_hours < 7.5):
+		_time_mode = TimeOfDay.SUNSET
+	else:
+		_time_mode = TimeOfDay.DAY
+	if _time_auto_btn != null:
+		_time_auto_btn.text = "✓ ⏱ Otomatik Akış" if _auto_time_flow else "⏱ Otomatik Akış"
 	_apply_graphics_profile(_graphics_mode)
 	_sync_partner_cold_state()
 	if _mp != null and _mp.has_method("send_world_state"):
 		_mp.call("send_world_state", _time_mode, _weather_mode)
+
+
+func _toggle_auto_time_flow() -> void:
+	_auto_time_flow = not _auto_time_flow
+	if _time_auto_btn != null:
+		_time_auto_btn.text = "✓ ⏱ Otomatik Akış" if _auto_time_flow else "⏱ Otomatik Akış"
+	_update_clock_label()
+
+
+func _format_clock_text() -> String:
+	var total_mins := int(floor(_clock_hours * 60.0)) % 1440
+	var hh := total_mins / 60
+	var mm := total_mins % 60
+	return "%02d:%02d" % [hh, mm]
+
+
+func _update_clock_label() -> void:
+	if _clock_button != null:
+		_clock_button.text = "🕒 %s" % _format_clock_text()
+
+
+func _get_night_factor() -> float:
+	# 19:30 - 06:00 tam gece (18:30-19:30 ve 06:00-06:45 arası yumuşak geçiş)
+	if _clock_hours >= 19.5 or _clock_hours < 6.0:
+		return 1.0
+	if _clock_hours >= 18.5:
+		return clampf((_clock_hours - 18.5) / 1.0, 0.0, 1.0)
+	if _clock_hours < 6.75:
+		return clampf(1.0 - (_clock_hours - 6.0) / 0.75, 0.0, 1.0)
+	return 0.0
+
+
+func _get_sunset_factor() -> float:
+	# Akşam gün batımı zirvesi ~18:15, sabah gün doğumu zirvesi ~06:30
+	var eve := clampf(1.0 - absf(_clock_hours - 18.25) / 1.35, 0.0, 1.0)
+	var dawn := clampf(1.0 - absf(_clock_hours - 6.5) / 1.1, 0.0, 1.0)
+	return maxf(eve, dawn * 0.85)
+
+
+func _apply_time_atmosphere() -> void:
+	var is_high := (_graphics_mode == GraphicsMode.HIGH)
+	var night_f := _get_night_factor()
+	var sunset_f := _get_sunset_factor()
+	var time_lit_level := clampf(night_f * 1.6 + sunset_f * 0.95, 0.0, 1.6)
+
+	if night_f >= 0.7:
+		_time_mode = TimeOfDay.NIGHT
+	elif sunset_f >= 0.35:
+		_time_mode = TimeOfDay.SUNSET
+	else:
+		_time_mode = TimeOfDay.DAY
+
+	# Güneş açısı ve ışığı (saate göre yumuşak yay)
+	if _sun != null:
+		_sun.shadow_enabled = true
+		var day_progress := clampf((_clock_hours - 6.0) / 13.0, 0.0, 1.0)
+		var sun_elev_deg := -lerpf(8.0, 62.0, sin(day_progress * PI))
+		var sun_azim_deg := lerpf(-78.0, 78.0, day_progress)
+		var pitch_deg := lerpf(sun_elev_deg, -34.0, night_f)
+		var yaw_deg := lerpf(sun_azim_deg, -38.0, night_f)
+		_sun.transform.basis = Basis.from_euler(Vector3(deg_to_rad(pitch_deg), deg_to_rad(yaw_deg), 0.0))
+
+		var day_col := Color(1.0, 0.96, 0.89)
+		var sunset_col := Color(1.0, 0.64, 0.34)
+		var night_col := Color(0.42, 0.56, 0.86)
+		_sun.light_color = day_col.lerp(sunset_col, sunset_f).lerp(night_col, night_f)
+		var day_energy := 1.24 if is_high else 1.14
+		_sun.light_energy = lerpf(lerpf(day_energy, 1.28, sunset_f), 0.42, night_f)
+
+	if _world_env != null and _world_env.environment != null:
+		var env := _world_env.environment
+		var sky_mat: ProceduralSkyMaterial = null
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			sky_mat = env.sky.sky_material as ProceduralSkyMaterial
+
+		var sky_top := _day_sky_top.lerp(Color(0.18, 0.24, 0.44), sunset_f).lerp(Color(0.03, 0.05, 0.12), night_f)
+		var sky_hor := _day_sky_horizon.lerp(Color(0.96, 0.56, 0.30), sunset_f).lerp(Color(0.09, 0.13, 0.24), night_f)
+		var gnd_hor := _day_ground_horizon.lerp(Color(0.76, 0.46, 0.28), sunset_f).lerp(Color(0.06, 0.08, 0.14), night_f)
+		if sky_mat != null:
+			sky_mat.sky_top_color = sky_top
+			sky_mat.sky_horizon_color = sky_hor
+			sky_mat.ground_horizon_color = gnd_hor
+
+		var amb_col := Color(0.56, 0.62, 0.70).lerp(Color(0.74, 0.50, 0.36), sunset_f).lerp(Color(0.24, 0.30, 0.46), night_f)
+		env.ambient_light_color = amb_col
+		env.ambient_light_energy = lerpf(lerpf(0.54, 0.58, sunset_f), 0.38, night_f)
+
+		var fog_col := Color(0.75, 0.81, 0.87).lerp(Color(0.94, 0.58, 0.34), sunset_f).lerp(Color(0.08, 0.11, 0.20), night_f)
+		if _weather_mode == WeatherMode.SNOW and night_f < 0.7:
+			fog_col = fog_col.lerp(Color(0.84, 0.89, 0.96), 0.55)
+		elif _weather_mode == WeatherMode.RAIN and night_f < 0.7:
+			fog_col = fog_col.lerp(Color(0.54, 0.60, 0.68), 0.45)
+
+		env.volumetric_fog_enabled = false
+		env.fog_enabled = true
+		env.fog_light_color = fog_col
+		env.fog_sky_affect = lerpf(0.42, 0.50, maxf(sunset_f, night_f))
+		var fog_scale := 0.65 if _weather_mode == WeatherMode.SNOW else (0.75 if _weather_mode == WeatherMode.RAIN else 1.0)
+		env.fog_depth_begin = (220.0 if is_high else 110.0) * fog_scale
+		env.fog_depth_end = (880.0 if is_high else 360.0) * fog_scale
+
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+		env.tonemap_exposure = lerpf(lerpf(1.02, 1.05, sunset_f), 1.08, night_f)
+		var enable_glow := is_high or sunset_f > 0.25 or night_f > 0.25
+		env.glow_enabled = enable_glow
+		if enable_glow:
+			env.glow_intensity = lerpf(lerpf(0.38, 0.50, sunset_f), 0.62, night_f)
+			env.glow_strength = lerpf(0.78, 0.90, maxf(sunset_f, night_f))
+			env.glow_bloom = lerpf(lerpf(0.10, 0.16, sunset_f), 0.22, night_f)
+			env.glow_hdr_threshold = 0.80
+		env.adjustment_enabled = is_high or sunset_f > 0.25
+		if env.adjustment_enabled:
+			env.adjustment_saturation = lerpf(1.15, 1.20, sunset_f)
+			env.adjustment_contrast = 1.06
+			env.adjustment_brightness = 1.02
+
+	if _city_gen != null and _city_gen.has_method("set_time_lighting"):
+		_city_gen.call("set_time_lighting", time_lit_level)
+
+	if _living_city != null:
+		if _living_city.has_method("set_time_lighting"):
+			_living_city.call("set_time_lighting", time_lit_level)
+		if _living_city.has_method("set_clock_hour"):
+			_living_city.call("set_clock_hour", _clock_hours)
+
+	if _car != null and _car.has_method("set_golden_hour_mode"):
+		_car.call("set_golden_hour_mode", time_lit_level >= 0.45)
+
+	if _city_audio != null and _city_audio.has_method("set_night_factor"):
+		_city_audio.call("set_night_factor", night_f)
+
+	if _partner != null and is_instance_valid(_partner) and _partner.has_method("set_environment_cold"):
+		_partner.call("set_environment_cold", night_f >= 0.65 or _weather_mode == WeatherMode.SNOW)
+
+	_update_clock_label()
+	_update_env_status_label()
 
 
 func _cycle_weather_mode() -> void:
@@ -483,25 +660,9 @@ func _apply_weather_mode(mode: int, broadcast_mp: bool = false) -> void:
 func _apply_graphics_profile(mode: int) -> void:
 	_graphics_mode = mode
 	var is_high := (mode == GraphicsMode.HIGH)
-	var is_sunset := (_time_mode == TimeOfDay.SUNSET)
-	var is_night := (_time_mode == TimeOfDay.NIGHT)
-	var time_lit_level := 1.6 if is_night else (1.0 if is_sunset else 0.0)
 
 	if _sun != null:
 		_sun.shadow_enabled = true
-		if is_night:
-			_sun.transform.basis = Basis.from_euler(Vector3(deg_to_rad(-34.0), deg_to_rad(-38.0), 0.0))
-			_sun.light_color = Color(0.42, 0.56, 0.86)
-			_sun.light_energy = 0.42
-		elif is_sunset:
-			_sun.transform.basis = Basis.from_euler(Vector3(deg_to_rad(-16.0), deg_to_rad(52.0), 0.0))
-			_sun.light_color = Color(1.0, 0.68, 0.36)
-			_sun.light_energy = 1.32
-		else:
-			_sun.transform.basis = _day_sun_basis
-			_sun.light_color = Color(1.0, 0.96, 0.89)
-			_sun.light_energy = 1.24 if is_high else 1.14
-
 		if is_high:
 			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 			_sun.directional_shadow_max_distance = 330.0
@@ -520,88 +681,21 @@ func _apply_graphics_profile(mode: int) -> void:
 		RenderingServer.directional_shadow_atlas_set_size(1024, true)
 		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 
-	if _world_env != null and _world_env.environment != null:
-		var env := _world_env.environment
-		var sky_mat: ProceduralSkyMaterial = null
-		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
-			sky_mat = env.sky.sky_material as ProceduralSkyMaterial
-
-		if is_night:
-			if sky_mat != null:
-				sky_mat.sky_top_color = Color(0.03, 0.05, 0.12)
-				sky_mat.sky_horizon_color = Color(0.09, 0.13, 0.24)
-				sky_mat.ground_horizon_color = Color(0.06, 0.08, 0.14)
-			env.ambient_light_color = Color(0.24, 0.30, 0.46)
-			env.ambient_light_energy = 0.38
-			env.fog_light_color = Color(0.08, 0.11, 0.20)
-			env.fog_sky_affect = 0.48
-		elif is_sunset:
-			if sky_mat != null:
-				sky_mat.sky_top_color = Color(0.18, 0.24, 0.44)
-				sky_mat.sky_horizon_color = Color(0.96, 0.56, 0.30)
-				sky_mat.ground_horizon_color = Color(0.76, 0.46, 0.28)
-			env.ambient_light_color = Color(0.74, 0.50, 0.36)
-			env.ambient_light_energy = 0.58
-			env.fog_light_color = Color(0.94, 0.58, 0.34)
-			env.fog_sky_affect = 0.52
-		else:
-			if sky_mat != null:
-				sky_mat.sky_top_color = _day_sky_top
-				sky_mat.sky_horizon_color = _day_sky_horizon
-				sky_mat.ground_horizon_color = _day_ground_horizon
-			env.ambient_light_color = Color(0.56, 0.62, 0.70)
-			env.ambient_light_energy = 0.54
-			env.fog_light_color = Color(0.75, 0.81, 0.87)
-			env.fog_sky_affect = 0.42
-
-		# Sinematik Filmic tonemap + Yüksek Kalite / Gün Batımı / Gece modlarında yumuşak glow
-		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-		env.tonemap_exposure = 1.08 if is_night else (1.05 if is_sunset else 1.02)
-		var enable_glow := is_high or is_sunset or is_night
-		env.glow_enabled = enable_glow
-		if enable_glow:
-			env.glow_intensity = 0.62 if is_night else (0.50 if is_sunset else 0.38)
-			env.glow_strength = 0.90 if (is_night or is_sunset) else 0.78
-			env.glow_bloom = 0.22 if is_night else (0.16 if is_sunset else 0.10)
-			env.glow_hdr_threshold = 0.80
-		env.adjustment_enabled = is_high or is_sunset
-		if env.adjustment_enabled:
-			env.adjustment_saturation = 1.20 if is_sunset else 1.15
-			env.adjustment_contrast = 1.06
-			env.adjustment_brightness = 1.02
-		env.fog_enabled = true
-		# Hava durumuna (Kar / Yağmur) ve Zamana (T) uyumlu sinematik mesafe sisi
-		var fog_scale := 0.65 if _weather_mode == WeatherMode.SNOW else (0.75 if _weather_mode == WeatherMode.RAIN else 1.0)
-		if _weather_mode == WeatherMode.SNOW and not is_night:
-			env.fog_light_color = env.fog_light_color.lerp(Color(0.84, 0.89, 0.96), 0.55)
-		elif _weather_mode == WeatherMode.RAIN and not is_night:
-			env.fog_light_color = env.fog_light_color.lerp(Color(0.54, 0.60, 0.68), 0.45)
-		env.fog_depth_begin = (220.0 if is_high else 110.0) * fog_scale
-		env.fog_depth_end = (880.0 if is_high else 360.0) * fog_scale
-
 	if _player != null and _player.has_method("get_camera"):
 		var cam := _player.call("get_camera") as Camera3D
 		if cam != null:
 			cam.far = 1200.0 if is_high else 450.0
 
-	if _city_gen != null:
-		if _city_gen.has_method("set_trees_cast_shadow"):
-			_city_gen.call("set_trees_cast_shadow", is_high)
-		if _city_gen.has_method("set_time_lighting"):
-			_city_gen.call("set_time_lighting", time_lit_level)
-
-	if _living_city != null and _living_city.has_method("set_time_lighting"):
-		_living_city.call("set_time_lighting", time_lit_level)
-
-	if _car != null and _car.has_method("set_golden_hour_mode"):
-		_car.call("set_golden_hour_mode", is_sunset or is_night)
+	if _city_gen != null and _city_gen.has_method("set_trees_cast_shadow"):
+		_city_gen.call("set_trees_cast_shadow", is_high)
 
 	if _quality_button != null:
 		if _is_compact_or_touch():
 			_quality_button.text = "Grafik: Yüksek" if is_high else "Grafik: Akıcı"
 		else:
 			_quality_button.text = "Grafik [G]: Yüksek Kalite" if is_high else "Grafik [G]: Akıcı (GT 420M)"
-	_update_env_status_label()
+
+	_apply_time_atmosphere()
 
 
 # --- Sohbet Kutusu (Enter) ---
@@ -1108,12 +1202,73 @@ func _build_ui() -> void:
 	)
 	_top_btns.add_child(_network_button)
 
+	_clock_button = Button.new()
+	_clock_button.text = "🕒 16:30"
+	_clock_button.focus_mode = Control.FOCUS_NONE
+	_clock_button.add_theme_font_size_override("font_size", 12)
+	_clock_button.pressed.connect(func() -> void:
+		if _time_popover != null:
+			_time_popover.visible = not _time_popover.visible
+	)
+	_top_btns.add_child(_clock_button)
+
 	_help_button = Button.new()
 	_help_button.text = "[?] Tuşlar"
 	_help_button.focus_mode = Control.FOCUS_NONE
 	_help_button.add_theme_font_size_override("font_size", 12)
 	_help_button.pressed.connect(_toggle_controls_help)
 	_top_btns.add_child(_help_button)
+
+	# Tek tıkla açılıp kapanan sade 24 saat kontrol çubuğu (mobil dostu)
+	_time_popover = PanelContainer.new()
+	_time_popover.name = "TimePopover"
+	_time_popover.visible = false
+	_time_popover.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.10, 0.15, 0.90), Color(0.96, 0.80, 0.42, 0.55), 8))
+	_top_left.add_child(_time_popover)
+
+	var tp_hb := HBoxContainer.new()
+	tp_hb.add_theme_constant_override("separation", 4)
+	_time_popover.add_child(tp_hb)
+
+	var btn_morning := Button.new()
+	btn_morning.text = "☀ 10:30"
+	btn_morning.focus_mode = Control.FOCUS_NONE
+	btn_morning.add_theme_font_size_override("font_size", 11)
+	btn_morning.pressed.connect(func() -> void:
+		_set_clock_preset(10.5, false)
+		_time_popover.visible = false
+	)
+	tp_hb.add_child(btn_morning)
+
+	var btn_sunset := Button.new()
+	btn_sunset.text = "🌇 18:15"
+	btn_sunset.focus_mode = Control.FOCUS_NONE
+	btn_sunset.add_theme_font_size_override("font_size", 11)
+	btn_sunset.pressed.connect(func() -> void:
+		_set_clock_preset(18.25, false)
+		_time_popover.visible = false
+	)
+	tp_hb.add_child(btn_sunset)
+
+	var btn_night := Button.new()
+	btn_night.text = "🌙 20:30"
+	btn_night.focus_mode = Control.FOCUS_NONE
+	btn_night.add_theme_font_size_override("font_size", 11)
+	btn_night.pressed.connect(func() -> void:
+		_set_clock_preset(20.5, false)
+		_time_popover.visible = false
+	)
+	tp_hb.add_child(btn_night)
+
+	_time_auto_btn = Button.new()
+	_time_auto_btn.text = "✓ ⏱ Otomatik Akış"
+	_time_auto_btn.focus_mode = Control.FOCUS_NONE
+	_time_auto_btn.add_theme_font_size_override("font_size", 11)
+	_time_auto_btn.pressed.connect(func() -> void:
+		_toggle_auto_time_flow()
+		_time_popover.visible = false
+	)
+	tp_hb.add_child(_time_auto_btn)
 
 	# Üst orta: Dinamik cadde / sokak ismi şeridi
 	_street_panel = PanelContainer.new()
